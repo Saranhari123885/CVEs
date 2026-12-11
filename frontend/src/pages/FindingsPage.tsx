@@ -1,0 +1,335 @@
+import React, { useEffect, useState } from 'react';
+import { apiFetch, downloadCsv } from '../api/client';
+
+interface Props {
+  mode: 'cves' | 'findings';
+}
+
+type FindingTab =
+  | 'CONFIRMED_AFFECTED'
+  | 'POTENTIAL_MATCH'
+  | 'RELATED_MATCH'
+  | 'NOT_AFFECTED'
+  | 'UNKNOWN'
+  | 'KEV_ONLY'
+  | 'ALL';
+
+export const FindingsPage: React.FC<Props> = ({ mode }) => {
+  const [items, setItems] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+
+  // CVE filters & detail
+  const [severityFilter, setSeverityFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
+  const [kevOnlyCve, setKevOnlyCve] = useState(false);
+  const [cveDetail, setCveDetail] = useState<any | null>(null);
+
+  // Findings tabs & filters
+  const [findingTab, setFindingTab] = useState<FindingTab>('ALL');
+  const [priorityFilter, setPriorityFilter] = useState('');
+  const [selectedEvidence, setSelectedEvidence] = useState<any | null>(null);
+  const [errMsg, setErrMsg] = useState('');
+
+  const isSafeHttpUrl = (raw: string): boolean => {
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+
+  const load = async () => {
+    setErrMsg('');
+    try {
+      if (mode === 'cves') {
+        const p = new URLSearchParams({ page: String(page), page_size: '40' });
+        if (search) p.set('search', search);
+        if (severityFilter) p.set('severity', severityFilter);
+        if (sourceFilter) p.set('source', sourceFilter);
+        if (kevOnlyCve) p.set('kev_only', 'true');
+        const res = await apiFetch(`/cves?${p.toString()}`);
+        setItems(res.items);
+        setTotal(res.total);
+      } else {
+        const p = new URLSearchParams({ page: String(page), page_size: '40' });
+        if (findingTab === 'KEV_ONLY') {
+          p.set('kev_only', 'true');
+        } else if (findingTab !== 'ALL') {
+          p.set('classification', findingTab);
+        }
+        if (priorityFilter) p.set('priority', priorityFilter);
+        if (search) p.set('search', search);
+        const res = await apiFetch(`/matches?${p.toString()}`);
+        setItems(res.items);
+        setTotal(res.total);
+      }
+    } catch (e: any) {
+      setErrMsg(e.message || 'Failed to load data.');
+    }
+  };
+
+  useEffect(() => {
+    setSelectedEvidence(null);
+    setCveDetail(null);
+    setPage(1);
+  }, [mode, findingTab, severityFilter, sourceFilter, kevOnlyCve, priorityFilter]);
+
+  useEffect(() => {
+    load().catch(() => {});
+  }, [mode, page, findingTab, severityFilter, sourceFilter, kevOnlyCve, priorityFilter]);
+
+  const openCveDetail = async (cveId: string) => {
+    try {
+      const d = await apiFetch(`/cves/${encodeURIComponent(cveId)}`);
+      setCveDetail(d);
+    } catch {
+      setCveDetail(null);
+    }
+  };
+
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: cveDetail || selectedEvidence ? '1.35fr 1fr' : '1fr', gap: 18 }}>
+      <div className="panel">
+        <div className="panel-header">
+          <h3 className="panel-title">
+            {mode === 'cves' ? `CVE Intelligence Repository (${total.toLocaleString()})` : `Vulnerability Findings (${total.toLocaleString()})`}
+          </h3>
+          <div className="controls">
+            <input
+              placeholder={mode === 'cves' ? 'Search CVE ID or keyword...' : 'Search CVE or package...'}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (page === 1) load();
+                  else setPage(1);
+                }
+              }}
+            />
+            {mode === 'cves' ? (
+              <>
+                <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)}>
+                  <option value="">All Severities</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="LOW">LOW</option>
+                </select>
+                <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+                  <option value="">All Sources</option>
+                  <option value="NVD">NVD</option>
+                  <option value="CISA_KEV">CISA_KEV</option>
+                  <option value="GITHUB">GITHUB</option>
+                  <option value="OSV">OSV</option>
+                </select>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                  <input type="checkbox" checked={kevOnlyCve} onChange={(e) => setKevOnlyCve(e.target.checked)} />
+                  KEV Only
+                </label>
+              </>
+            ) : (
+              <>
+                <select value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
+                  <option value="">All Priorities</option>
+                  <option value="P1">P1 (Critical)</option>
+                  <option value="P2">P2 (High)</option>
+                  <option value="P3">P3 (Medium)</option>
+                  <option value="P4">P4 (Low)</option>
+                </select>
+                <button className="btn-secondary" onClick={() => downloadCsv('/matches/export.csv', `findings_${findingTab.toLowerCase()}.csv`)}>
+                  Export CSV
+                </button>
+              </>
+            )}
+            <button className="btn-secondary" onClick={() => { setPage(1); load(); }}>Search</button>
+          </div>
+        </div>
+
+        {mode === 'findings' && (
+          <div className="tabs">
+            {(
+              [
+                ['ALL', 'All Findings'],
+                ['CONFIRMED_AFFECTED', 'Confirmed'],
+                ['POTENTIAL_MATCH', 'Potential'],
+                ['RELATED_MATCH', 'Related'],
+                ['NOT_AFFECTED', 'Not Affected'],
+                ['UNKNOWN', 'Unknown'],
+                ['KEV_ONLY', 'CISA KEV'],
+              ] as [FindingTab, string][]
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                className={`tab-btn ${findingTab === k ? 'active' : ''}`}
+                onClick={() => setFindingTab(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {mode === 'findings' && findingTab === 'POTENTIAL_MATCH' && (
+          <div className="banner-warn">
+            Potential exposure – installed version and affected status not yet verified. Verify package versions before declaring confirmed exposure.
+          </div>
+        )}
+
+        {items.length === 0 ? (
+          <p style={{ color: 'var(--text-secondary)' }}>No matching records found.</p>
+        ) : mode === 'cves' ? (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>CVE ID</th>
+                  <th>Severity / CVSS</th>
+                  <th>KEV</th>
+                  <th>EPSS</th>
+                  <th>Source</th>
+                  <th>Published</th>
+                  <th>Summary</th>
+                  <th>Inspect</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((c) => (
+                  <tr key={c.cve_id}>
+                    <td><strong>{c.cve_id}</strong></td>
+                    <td>
+                      <span className={`badge badge-${(c.severity || 'unknown').toLowerCase()}`}>
+                        {c.severity || 'UNKNOWN'} {c.cvss_score != null ? `(${c.cvss_score})` : ''}
+                      </span>
+                    </td>
+                    <td>{c.is_kev ? <span className="badge badge-critical">KEV</span> : 'No'}</td>
+                    <td>{c.epss_score != null ? c.epss_score.toFixed(3) : 'UNKNOWN'}</td>
+                    <td>{c.primary_source_name}</td>
+                    <td style={{ fontSize: 12 }}>{c.published_at ? new Date(c.published_at).toLocaleDateString() : '—'}</td>
+                    <td style={{ maxWidth: 380 }}>{c.title}</td>
+                    <td><button className="btn-secondary" onClick={() => openCveDetail(c.cve_id)}>Detail</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Finding / Priority</th>
+                  <th>CVE ID</th>
+                  <th>Package</th>
+                  <th>Version</th>
+                  <th>Classification</th>
+                  <th>CVSS / KEV</th>
+                  <th>Detected</th>
+                  <th>Evidence</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((m) => (
+                  <tr key={m.match_id}>
+                    <td>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>FND-{m.match_id}</div>
+                      <span className={`badge badge-${m.priority_level.toLowerCase()}`}>
+                        {m.priority_level} ({m.risk_score})
+                      </span>
+                    </td>
+                    <td><strong>{m.cve_id}</strong></td>
+                    <td>{m.technology_name}</td>
+                    <td>
+                      <code>{m.installed_version || 'UNKNOWN'}</code>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.version_status}</div>
+                    </td>
+                    <td><span className="badge badge-info">{m.match_classification}</span></td>
+                    <td>{m.cvss_score ?? 'N/A'} {m.is_kev && <span className="badge badge-critical">KEV</span>}</td>
+                    <td style={{ fontSize: 12 }}>{m.detected_at ? new Date(m.detected_at).toLocaleDateString() : '—'}</td>
+                    <td>
+                      <button className="btn-secondary" onClick={() => setSelectedEvidence(m)}>Inspect</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
+          <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Page {page} of {Math.max(1, Math.ceil(total / 40))}</span>
+          <div className="controls">
+            <button className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+            <button className="btn-secondary" disabled={page * 40 >= total} onClick={() => setPage(page + 1)}>Next</button>
+          </div>
+        </div>
+      </div>
+
+      {mode === 'cves' && cveDetail && (
+        <div className="panel" style={{ alignSelf: 'start' }}>
+          <div className="panel-header">
+            <h4 className="panel-title">{cveDetail.cve_id}</h4>
+            <button className="btn-secondary" onClick={() => setCveDetail(null)}>Close</button>
+          </div>
+          <p style={{ fontSize: 13 }}>{cveDetail.description || cveDetail.title}</p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+            <div><strong>Severity:</strong> {cveDetail.severity} | <strong>CVSS:</strong> {cveDetail.cvss_score ?? 'N/A'} ({cveDetail.cvss_vector || 'N/A'})</div>
+            <div><strong>CWE:</strong> {cveDetail.cwe_id || 'N/A'} | <strong>EPSS:</strong> {cveDetail.epss_score ?? 'N/A'}</div>
+            <div><strong>CISA KEV:</strong> {cveDetail.is_kev ? `Yes (Due: ${cveDetail.kev_due_date || 'N/A'})` : 'No'}</div>
+            <div><strong>Source:</strong> {cveDetail.primary_source_name}</div>
+          </div>
+          {cveDetail.affected_products?.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <strong style={{ fontSize: 12 }}>Affected Products & Version Ranges:</strong>
+              <ul style={{ fontSize: 12, paddingLeft: 18 }}>
+                {cveDetail.affected_products.slice(0, 10).map((ap: any, idx: number) => (
+                  <li key={idx}>
+                    <code>{ap.package_name || ap.product}</code> ({ap.ecosystem})
+                    {ap.version_end_excluding ? ` < ${ap.version_end_excluding}` : ''}
+                    {ap.fixed_version ? ` | Fixed: ${ap.fixed_version}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {cveDetail.references?.length > 0 && (
+            <div style={{ marginTop: 10 }}>
+              <strong style={{ fontSize: 12 }}>References:</strong>
+              <ul style={{ fontSize: 11, paddingLeft: 18, wordBreak: 'break-all' }}>
+                {cveDetail.references
+                  .filter((url: string) => isSafeHttpUrl(url))
+                  .slice(0, 6)
+                  .map((url: string, idx: number) => (
+                    <li key={idx}><a href={url} target="_blank" rel="noopener noreferrer">{url}</a></li>
+                  ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'findings' && selectedEvidence && (
+        <div className="panel" style={{ alignSelf: 'start' }}>
+          <div className="panel-header">
+            <h4 className="panel-title">Finding FND-{selectedEvidence.match_id}: {selectedEvidence.cve_id}</h4>
+            <button className="btn-secondary" onClick={() => setSelectedEvidence(null)}>Close</button>
+          </div>
+          <p style={{ fontSize: 13 }}><strong>Package:</strong> {selectedEvidence.technology_name} (<code>{selectedEvidence.installed_version || 'UNKNOWN'}</code>)</p>
+          <p style={{ fontSize: 13 }}><strong>Match Rationale:</strong> {selectedEvidence.rationale}</p>
+          <p style={{ fontSize: 13 }}><strong>Risk Rationale:</strong> {selectedEvidence.risk_rationale}</p>
+          <p style={{ fontSize: 12, color: '#22c55e' }}>
+            <strong>Evidence Available:</strong> {(selectedEvidence.evidence?.evidence_available || []).join(', ') || 'None'}
+          </p>
+          <p style={{ fontSize: 12, color: '#eab308' }}>
+            <strong>Evidence Missing:</strong> {(selectedEvidence.evidence?.evidence_missing || []).join(', ') || 'None'}
+          </p>
+          <pre style={{ fontSize: 11, overflowX: 'auto', background: 'var(--code-bg)', padding: 10, borderRadius: 8, border: '1px solid var(--border)' }}>
+            {JSON.stringify(selectedEvidence.evidence, null, 2)}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+};

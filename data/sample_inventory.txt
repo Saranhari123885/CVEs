@@ -1,0 +1,26 @@
+# Synthetic Sample Inventory for Testing & Validation (Non-Production)
+openjdk-11-jre
+openjdk-8-jdk
+docker.io
+apache2
+openssl
+google-chrome-stable
+linux-image-6.8.0-136-generic
+libboost-regex1.74.0
+libssl3
+python3-requests
+terraform
+rancher-desktop
+virtualbox-7.0
+openssh-server
+clamav
+sentinelagent
+sssd
+samba-libs
+mcafeert
+7-Zip 24.09 (x64)
+PostgreSQL 15
+WinSCP 6.5.1
+sles_es-release-server
+tcp_wrappers
+
