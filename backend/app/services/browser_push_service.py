@@ -151,7 +151,9 @@ class _SafePushSession(requests.Session):
     """Requests session blocking HTTP redirects and DNS rebinding for Web Push delivery."""
 
     def resolve_redirects(self, resp: Any, req: Any, **kwargs: Any) -> Any:
-        raise ValueError("HTTP redirects are forbidden for Web Push delivery.")
+        if resp is None or getattr(resp, "is_redirect", False) or getattr(resp, "status_code", None) in (301, 302, 303, 307, 308):
+            raise ValueError("HTTP redirects are forbidden for Web Push delivery.")
+        return iter(())
 
     def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
         kwargs["allow_redirects"] = False

@@ -18,6 +18,7 @@ from app.notifications.whatsapp import WhatsAppCloudClient, format_whatsapp_aler
 from app.services.browser_push_service import WebPushClient
 from app.services.realtime_notifications import (
     enqueue_alert_outbox_events,
+    is_cve_eligible_for_live_notification,
     is_live_alert_delivery_allowed,
     process_pending_outbox_events,
     realtime_broker,
@@ -169,7 +170,12 @@ def process_alerts_and_notifications(
         new_alert_bundles.append((alert, cve, tech, ra))
         stats["alerts_created"] += 1
 
-        if recipients:
+        is_escalation = (
+            trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
+            or trigger_reason.startswith("PRIORITY_CHANGED_")
+        )
+        wa_eligible, _wa_reason = is_cve_eligible_for_live_notification(cve)
+        if recipients and (wa_eligible or is_escalation):
             msg_body = format_whatsapp_alert_message(
                 alert_uid=alert_uid,
                 cve_id=cve.cve_id,
@@ -277,6 +283,18 @@ def process_alerts_and_notifications(
         if not rec or not rec.is_allowlisted:
             continue
         fd_alert = db.get(Alert, fd.alert_id) if fd.alert_id else None
+        fd_cve = db.scalar(select(CVE).where(CVE.cve_id == fd_alert.cve_id)) if fd_alert else None
+        if fd_cve is not None:
+            fd_eligible, _ = is_cve_eligible_for_live_notification(fd_cve)
+            fd_escalated = bool(
+                fd_alert
+                and (
+                    fd_alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
+                    or (fd_alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
+                )
+            )
+            if not fd_eligible and not fd_escalated:
+                continue
         t_params = (
             [
                 fd_alert.alert_uid,

@@ -1,7 +1,7 @@
 """Event-Driven Transactional Outbox, Unified Policy, and Real-Time SSE Event Broker."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -55,6 +55,70 @@ DEFAULT_UNIFIED_POLICY: Dict[str, Any] = {
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def is_cve_eligible_for_live_notification(
+    cve: Optional[CVE],
+    *,
+    now_utc: Optional[datetime] = None,
+) -> Tuple[bool, str]:
+    """Return (eligible, reason) so automated live alerts only fire for newly released CVEs."""
+    settings = get_settings()
+    if not getattr(settings, "NOTIFY_ONLY_NEWLY_RELEASED_CVES", True):
+        return True, "RECENCY_GATE_DISABLED"
+    if cve is None:
+        return False, "MISSING_CVE_RECORD"
+
+    now = now_utc or utcnow()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    max_age_hours = max(1, int(getattr(settings, "NEW_CVE_NOTIFICATION_MAX_AGE_HOURS", 48) or 48))
+    max_age = timedelta(hours=max_age_hours)
+    max_age_days = timedelta(days=max(1, (max_age_hours + 23) // 24))
+
+    # CISA KEV addition within the recency window qualifies even when the underlying CVE is older
+    if getattr(cve, "is_kev", False) and getattr(cve, "kev_date_added", None):
+        try:
+            kev_date = date.fromisoformat(str(cve.kev_date_added).strip()[:10])
+            if now.date() - kev_date <= max_age_days:
+                return True, "RECENT_CISA_KEV"
+        except ValueError:
+            pass
+
+    pub = getattr(cve, "published_at", None)
+    if pub is not None:
+        if pub.tzinfo is None:
+            pub = pub.replace(tzinfo=timezone.utc)
+        if now - pub <= max_age:
+            return True, "NEWLY_RELEASED_CVE"
+        return False, f"PAST_CVE_PUBLISHED_{pub.date().isoformat()}"
+
+    # Undated entries from Debian Tracker or prior CVE years must not trigger live notifications
+    if (getattr(cve, "primary_source_name", None) or "").upper() == "DEBIAN_TRACKER":
+        return False, "UNDATED_DEBIAN_TRACKER_CVE"
+
+    if getattr(cve, "is_kev", False) and getattr(cve, "kev_date_added", None):
+        try:
+            kev_date = date.fromisoformat(str(cve.kev_date_added).strip()[:10])
+            if now.date() - kev_date > max_age_days:
+                return False, f"PAST_KEV_ADDED_{kev_date.isoformat()}"
+        except ValueError:
+            pass
+
+    cve_id = (getattr(cve, "cve_id", None) or "").strip().upper()
+    if cve_id.startswith("CVE-") and len(cve_id) >= 9:
+        year_part = cve_id[4:8]
+        if year_part.isdigit() and int(year_part) < now.year:
+            return False, f"PAST_CVE_YEAR_{year_part}"
+
+    lm = getattr(cve, "last_modified_at", None)
+    if lm is not None:
+        if lm.tzinfo is None:
+            lm = lm.replace(tzinfo=timezone.utc)
+        if now - lm > max_age:
+            return False, f"PAST_CVE_MODIFIED_{lm.date().isoformat()}"
+
+    return True, "ELIGIBLE_NO_PUBLISH_DATE"
 
 
 class RealtimeEventBroker:
@@ -276,6 +340,17 @@ def enqueue_alert_outbox_events(
             continue
         seen_batch_keys.add(batch_key)
 
+        if ev_type != "ALERT_ESCALATED":
+            eligible, reason = is_cve_eligible_for_live_notification(cve)
+            if not eligible:
+                logger.info(
+                    "Skipping live outbox notification for past/undated CVE %s (%s); alert %s kept in dashboard.",
+                    cve.cve_id,
+                    reason,
+                    alert.alert_uid,
+                )
+                continue
+
         if ev_type == "ALERT_CREATED":
             existing_open = db.scalar(
                 select(NotificationOutboxEvent.id).where(
@@ -360,6 +435,20 @@ def process_outbox_event(
     cve = db.get(CVE, match.cve_pk) if match else db.scalar(select(CVE).where(CVE.cve_id == alert.cve_id))
     tech = db.get(Technology, match.technology_id) if match else None
     ra = db.scalar(select(RiskAssessment).where(RiskAssessment.match_id == alert.match_id)) if match else None
+
+    is_escalation_event = (
+        event.event_type == "ALERT_ESCALATED"
+        or alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
+        or (alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
+    )
+    if not is_escalation_event:
+        eligible, reason = is_cve_eligible_for_live_notification(cve)
+        if not eligible:
+            event.status = "COMPLETED"
+            event.last_error = f"Skipped live alert ({reason}); finding preserved in dashboard."
+            event.processed_at = utcnow()
+            db.flush()
+            return stats
 
     sev_key = ((cve.severity if cve else event.severity) or PRIORITY_TO_SEVERITY.get(alert.priority_level, "HIGH")).upper()
     if sev_key not in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):

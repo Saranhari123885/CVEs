@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     SCHEDULER_ENABLED: bool = True
     LIVE_ALERT_DELIVERY_ENABLED: bool = True
     MONITOR_INTERVAL_MINUTES: int = 5
+    NOTIFY_ONLY_NEWLY_RELEASED_CVES: bool = True
+    NEW_CVE_NOTIFICATION_MAX_AGE_HOURS: int = 48
 
     # External Intelligence Feeds
     NVD_API_KEY: str = ""

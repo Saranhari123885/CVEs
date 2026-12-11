@@ -5,21 +5,27 @@ import hashlib
 import hmac
 import io
 
+from types import SimpleNamespace
+
+import httpx
 import openpyxl
+import pytest
 from sqlalchemy import select
 
 from app.collectors.base import NormalizedAffectedProduct, NormalizedCVE, upsert_normalized_cve
 from app.core.security import create_access_token, hash_token_sha256
 from app.matching.engine import run_matching_engine
 from app.matching.version_eval import compare_dpkg_versions
-from app.models.alerts import Alert
+from app.models.alerts import Alert, SecurityRecipient
 from app.models.matching import TechnologyCVEMatch
 from app.models.notifications import BrowserPushSubscription, NotificationOutboxEvent
 from app.models.rbac import PasswordResetToken, UserSession
 from app.models.system import AuditLog, User
 from app.models.telegram import NotificationDelivery, TelegramRecipient
+from app.notifications.alert_service import process_alerts_and_notifications
+from app.notifications.whatsapp import WhatsAppCloudClient
 from app.services.audit import record_audit_log
-from app.services.browser_push_service import WebPushClient, sanitize_push_error, validate_push_endpoint_url
+from app.services.browser_push_service import WebPushClient, _SafePushSession, sanitize_push_error, validate_push_endpoint_url
 from app.services.inventory_importer import import_inventory_bytes
 from app.services.realtime_notifications import (
     is_live_alert_delivery_allowed,
@@ -672,3 +678,198 @@ def test_live_only_alert_gate_and_cross_package_cve_dedupe_regressions(db_sessio
     assert res_dup["push_sent"] == 0
     assert len(tg_calls) == 1
     assert len(push_calls) == 1
+
+
+def test_only_newly_released_cves_trigger_live_notifications(db_session):
+    """Past CVEs and undated Debian Tracker rows stay in DB/dashboard without firing automated alerts."""
+    from app.risk.engine import run_risk_prioritization
+
+    admin = db_session.scalar(select(User).where(User.username == "admin"))
+    now_utc = datetime.now(timezone.utc)
+
+    import_inventory_bytes(db_session, b"Application,version\nopenssl,1.1.1k\n", "recency_inv.csv")
+    db_session.add(
+        TelegramRecipient(
+            user_id=admin.id,
+            full_name="SecOps Lead",
+            role_title="SOC",
+            telegram_chat_id="999001122",
+            status="APPROVED",
+            is_active=True,
+            min_priority="P3",
+        )
+    )
+    ep_recency = "https://updates.push.services.mozilla.com/wpush/v2/recency-test-sub"
+    db_session.add(
+        BrowserPushSubscription(
+            user_id=admin.id,
+            endpoint=ep_recency,
+            endpoint_hash=hashlib.sha256(ep_recency.encode("utf-8")).hexdigest(),
+            p256dh_key="BPubKey",
+            auth_key="AuthKey",
+            device_label="Test Browser",
+            status="ACTIVE",
+            is_active=True,
+        )
+    )
+    db_session.add(
+        SecurityRecipient(
+            full_name="OnCall",
+            whatsapp_number_e164="+919876543210",
+            whatsapp_number_masked="+91******3210",
+            whatsapp_number_hash=hashlib.sha256(b"+919876543210").hexdigest(),
+            is_allowlisted=True,
+            min_priority="P3",
+        )
+    )
+
+    past_cve = NormalizedCVE(
+        cve_id="CVE-2026-99001",
+        title="Past OpenSSL issue modified today",
+        description="Published 10 days ago, only modified today.",
+        cvss_score=9.8,
+        severity="CRITICAL",
+        published_at=now_utc - timedelta(days=10),
+        last_modified_at=now_utc - timedelta(hours=1),
+        primary_source_name="NVD",
+        affected_products=[
+            NormalizedAffectedProduct(
+                source_name="NVD",
+                vendor="openssl",
+                product="openssl",
+                package_name="openssl",
+                ecosystem="CPE",
+                version_end_excluding="3.0.0",
+            )
+        ],
+    )
+    undated_debian_cve = NormalizedCVE(
+        cve_id="CVE-2026-99002",
+        title="Undated Debian Tracker OpenSSL bug",
+        description="Debian security tracker record without publish date.",
+        cvss_score=9.8,
+        severity="CRITICAL",
+        published_at=None,
+        last_modified_at=now_utc - timedelta(hours=1),
+        primary_source_name="DEBIAN_TRACKER",
+        affected_products=[
+            NormalizedAffectedProduct(
+                source_name="DEBIAN_TRACKER",
+                vendor="debian",
+                product="openssl",
+                package_name="openssl",
+                ecosystem="DEB",
+                version_end_excluding="3.0.0",
+            )
+        ],
+    )
+    fresh_cve = NormalizedCVE(
+        cve_id="CVE-2026-99003",
+        title="Freshly released OpenSSL RCE",
+        description="Newly published within 2 hours.",
+        cvss_score=9.8,
+        severity="CRITICAL",
+        published_at=now_utc - timedelta(hours=2),
+        last_modified_at=now_utc - timedelta(hours=1),
+        primary_source_name="NVD",
+        affected_products=[
+            NormalizedAffectedProduct(
+                source_name="NVD",
+                vendor="openssl",
+                product="openssl",
+                package_name="openssl",
+                ecosystem="CPE",
+                version_end_excluding="3.0.0",
+            )
+        ],
+    )
+    recent_kev_cve = NormalizedCVE(
+        cve_id="CVE-2025-99004",
+        title="Older OpenSSL CVE newly added to CISA KEV",
+        description="Old publish date but added to CISA KEV today.",
+        cvss_score=9.8,
+        severity="CRITICAL",
+        published_at=now_utc - timedelta(days=90),
+        last_modified_at=now_utc - timedelta(hours=1),
+        is_kev=True,
+        kev_date_added=now_utc.date().isoformat(),
+        primary_source_name="CISA_KEV",
+        affected_products=[
+            NormalizedAffectedProduct(
+                source_name="CISA_KEV",
+                vendor="openssl",
+                product="openssl",
+                package_name="openssl",
+                ecosystem="CPE",
+                version_end_excluding="3.0.0",
+            )
+        ],
+    )
+
+    for item in (past_cve, undated_debian_cve, fresh_cve, recent_kev_cve):
+        upsert_normalized_cve(db_session, item)
+    db_session.commit()
+
+    run_matching_engine(db_session)
+    run_risk_prioritization(db_session)
+    db_session.commit()
+
+    tg_payloads = []
+    push_calls = []
+
+    def tg_handler(request: httpx.Request) -> httpx.Response:
+        tg_payloads.append(request.content.decode("utf-8", errors="ignore"))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 8800 + len(tg_payloads)}})
+
+    wa_client = WhatsAppCloudClient()
+    tg_client = TelegramBotClient(
+        enabled=True,
+        bot_token="123456:FakeBotTokenForRecencyTestOnly",
+        transport=httpx.MockTransport(tg_handler),
+    )
+    wp_client = WebPushClient(
+        enabled=True,
+        vapid_public_key="BPub",
+        vapid_private_key="BPriv",
+        sender_fn=lambda **kwargs: push_calls.append(kwargs),
+    )
+
+    stats = process_alerts_and_notifications(
+        db_session,
+        whatsapp_client=wa_client,
+        telegram_client=tg_client,
+        push_client=wp_client,
+        async_outbox=False,
+    )
+    db_session.commit()
+
+    all_alerts = {a.cve_id: a for a in db_session.scalars(select(Alert)).all()}
+    assert set(all_alerts.keys()) == {"CVE-2026-99001", "CVE-2026-99002", "CVE-2026-99003", "CVE-2025-99004"}
+    assert stats["alerts_created"] == 4
+    assert stats["outbox_events_created"] == 2
+    assert stats["telegram_sent"] == 2
+    assert stats["push_sent"] == 2
+    assert stats["notifications_sent"] == 6  # 2 WhatsApp + 2 Telegram + 2 Push
+
+    outbox_cves = {e.cve_id for e in db_session.scalars(select(NotificationOutboxEvent)).all()}
+    assert outbox_cves == {"CVE-2026-99003", "CVE-2025-99004"}
+    joined_tg = "\n".join(tg_payloads)
+    assert "CVE-2026-99003" in joined_tg
+    assert "CVE-2025-99004" in joined_tg
+    assert "CVE-2026-99001" not in joined_tg
+    assert "CVE-2026-99002" not in joined_tg
+
+
+def test_safe_push_session_allows_non_redirect_responses_and_blocks_3xx_redirects():
+    """_SafePushSession must allow 201/400 Web Push responses while raising on HTTP redirects."""
+    session = _SafePushSession()
+    req = SimpleNamespace(url="https://fcm.googleapis.com/fcm/send/test")
+
+    for status in (201, 400, 404, 410):
+        resp = SimpleNamespace(is_redirect=False, status_code=status)
+        assert list(session.resolve_redirects(resp, req)) == []
+
+    for redir_status in (301, 302, 307, 308):
+        redir_resp = SimpleNamespace(is_redirect=True, status_code=redir_status)
+        with pytest.raises(ValueError, match="HTTP redirects are forbidden"):
+            list(session.resolve_redirects(redir_resp, req))
