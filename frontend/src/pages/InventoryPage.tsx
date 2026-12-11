@@ -111,11 +111,11 @@ export const InventoryPage: React.FC = () => {
                 <option value="installed_version">Sort: Version</option>
                 <option value="confidence">Sort: Confidence</option>
               </select>
-              <button className="btn-secondary" onClick={() => setSortDir(sortDir === 'asc' ? 'desc' : 'asc')}>
+              <button type="button" className="btn-secondary" onClick={() => setSortDir(sortDir === 'asc' ? 'desc' : 'asc')}>
                 {sortDir === 'asc' ? 'Asc' : 'Desc'}
               </button>
-              <button className="btn-secondary" onClick={() => { if (page === 1) load(); else setPage(1); }}>Search</button>
-              <button className="btn-secondary" onClick={() => downloadCsv('/inventory/export.csv', 'techstack_inventory.csv').catch((err: any) => setErrMsg(err.message || 'Export failed'))}>Export CSV</button>
+              <button type="button" className="btn-secondary" onClick={() => { if (page === 1) load(); else setPage(1); }}>Search</button>
+              <button type="button" className="btn-secondary" onClick={() => downloadCsv('/inventory/export.csv', 'techstack_inventory.csv').catch((err: any) => setErrMsg(err.message || 'Export failed'))}>Export CSV</button>
               {hasPermission('inventory.manage') && (
                 <>
                   <select value={importMode} onChange={(e) => setImportMode(e.target.value as any)} title="Upload reconciliation mode">
@@ -182,7 +182,7 @@ export const InventoryPage: React.FC = () => {
                     </td>
                     <td><strong>{t.related_cve_count ?? 0}</strong></td>
                     <td>
-                      <button className="btn-secondary" onClick={() => setSelectedPkg(t)}>View</button>
+                      <button type="button" className="btn-secondary" onClick={() => setSelectedPkg(t)}>View</button>
                     </td>
                   </tr>
                 ))}
@@ -193,8 +193,8 @@ export const InventoryPage: React.FC = () => {
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Page {page} of {Math.max(1, Math.ceil(total / 40))}</span>
             <div className="controls">
-              <button className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-              <button className="btn-secondary" disabled={page * 40 >= total} onClick={() => setPage(page + 1)}>Next</button>
+              <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+              <button type="button" className="btn-secondary" disabled={page * 40 >= total} onClick={() => setPage(page + 1)}>Next</button>
             </div>
           </div>
         </div>
@@ -227,7 +227,7 @@ export const InventoryPage: React.FC = () => {
         <div className="panel" style={{ alignSelf: 'start' }}>
           <div className="panel-header">
             <h4 className="panel-title">Package Detail: {selectedPkg.original_name}</h4>
-            <button className="btn-secondary" onClick={() => setSelectedPkg(null)}>Close</button>
+            <button type="button" className="btn-secondary" onClick={() => setSelectedPkg(null)}>Close</button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
             <div><strong>Normalized Name:</strong> <code>{selectedPkg.normalized_name}</code></div>

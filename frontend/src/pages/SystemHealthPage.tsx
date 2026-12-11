@@ -117,7 +117,7 @@ export const SystemHealthPage: React.FC = () => {
         <div className="panel-header">
           <h3 className="panel-title">CVE Data Sources & Sync Pipeline</h3>
           {canManageCve && (
-            <button className="btn" onClick={handleManualSync} disabled={syncing}>
+            <button type="button" className="btn" onClick={handleManualSync} disabled={syncing}>
               {syncing ? 'Running Sync Cycle...' : 'Trigger Manual CVE Sync'}
             </button>
           )}
@@ -134,7 +134,7 @@ export const SystemHealthPage: React.FC = () => {
                   <td>{s.records_collected.toLocaleString()}</td>
                   <td style={{ fontSize: 12 }}>{s.last_successful_sync ? new Date(s.last_successful_sync).toLocaleString() : 'Never'}</td>
                   {canManageCve && (
-                    <td><button className="btn-secondary" onClick={() => toggleSource(s.name, s.enabled)}>{s.enabled ? 'Disable' : 'Enable'}</button></td>
+                    <td><button type="button" className="btn-secondary" onClick={() => toggleSource(s.name, s.enabled)}>{s.enabled ? 'Disable' : 'Enable'}</button></td>
                   )}
                 </tr>
               ))}
@@ -178,9 +178,9 @@ export const SystemHealthPage: React.FC = () => {
                       {r.description && <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{r.description}</div>}
                     </td>
                     <td className="controls">
-                      <button className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${encodeURIComponent(r.id)}&fmt=pdf`, `${r.id}.pdf`).catch((e: any) => setMsg(e.message || 'Export failed'))}>PDF</button>
-                      <button className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${encodeURIComponent(r.id)}&fmt=xlsx`, `${r.id}.xlsx`).catch((e: any) => setMsg(e.message || 'Export failed'))}>XLSX</button>
-                      <button className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${encodeURIComponent(r.id)}&fmt=csv`, `${r.id}.csv`).catch((e: any) => setMsg(e.message || 'Export failed'))}>CSV</button>
+                      <button type="button" className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${encodeURIComponent(r.id)}&fmt=pdf`, `${r.id}.pdf`).catch((e: any) => setMsg(e.message || 'Export failed'))}>PDF</button>
+                      <button type="button" className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${encodeURIComponent(r.id)}&fmt=xlsx`, `${r.id}.xlsx`).catch((e: any) => setMsg(e.message || 'Export failed'))}>XLSX</button>
+                      <button type="button" className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${encodeURIComponent(r.id)}&fmt=csv`, `${r.id}.csv`).catch((e: any) => setMsg(e.message || 'Export failed'))}>CSV</button>
                     </td>
                   </tr>
                 ))}

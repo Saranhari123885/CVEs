@@ -122,8 +122,12 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                   <option value="">All Sources</option>
                   <option value="NVD">NVD</option>
                   <option value="CISA_KEV">CISA_KEV</option>
-                  <option value="GITHUB">GITHUB</option>
+                  <option value="UBUNTU_USN">UBUNTU_USN</option>
+                  <option value="DEBIAN_TRACKER">DEBIAN_TRACKER</option>
+                  <option value="REDHAT_RHSA">REDHAT_RHSA</option>
+                  <option value="GITHUB_GHSA">GITHUB_GHSA</option>
                   <option value="OSV">OSV</option>
+                  <option value="MSRC">MSRC</option>
                 </select>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
                   <input type="checkbox" checked={kevOnlyCve} onChange={(e) => setKevOnlyCve(e.target.checked)} />
@@ -139,14 +143,25 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                   <option value="P3">P3 (Medium)</option>
                   <option value="P4">P4 (Low)</option>
                 </select>
-                <button className="btn-secondary" onClick={() => downloadCsv('/matches/export.csv', `findings_${findingTab.toLowerCase()}.csv`)}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    const q = findingTab !== 'ALL' && findingTab !== 'KEV_ONLY' ? `?classification=${encodeURIComponent(findingTab)}` : '';
+                    downloadCsv(`/matches/export.csv${q}`, `findings_${findingTab.toLowerCase()}.csv`).catch((e: any) =>
+                      setErrMsg(e.message || 'CSV export failed.')
+                    );
+                  }}
+                >
                   Export CSV
                 </button>
               </>
             )}
-            <button className="btn-secondary" onClick={() => { setPage(1); load(); }}>Search</button>
+            <button type="button" className="btn-secondary" onClick={() => { if (page === 1) load(); else setPage(1); }}>Search</button>
           </div>
         </div>
+
+        {errMsg && <div className="banner-warn">{errMsg}</div>}
 
         {mode === 'findings' && (
           <div className="tabs">
@@ -162,6 +177,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
               ] as [FindingTab, string][]
             ).map(([k, label]) => (
               <button
+                type="button"
                 key={k}
                 className={`tab-btn ${findingTab === k ? 'active' : ''}`}
                 onClick={() => setFindingTab(k)}
@@ -209,7 +225,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                     <td>{c.primary_source_name}</td>
                     <td style={{ fontSize: 12 }}>{c.published_at ? new Date(c.published_at).toLocaleDateString() : '—'}</td>
                     <td style={{ maxWidth: 380 }}>{c.title}</td>
-                    <td><button className="btn-secondary" onClick={() => openCveDetail(c.cve_id)}>Detail</button></td>
+                    <td><button type="button" className="btn-secondary" onClick={() => openCveDetail(c.cve_id)}>Detail</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -249,7 +265,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                     <td>{m.cvss_score ?? 'N/A'} {m.is_kev && <span className="badge badge-critical">KEV</span>}</td>
                     <td style={{ fontSize: 12 }}>{m.detected_at ? new Date(m.detected_at).toLocaleDateString() : '—'}</td>
                     <td>
-                      <button className="btn-secondary" onClick={() => setSelectedEvidence(m)}>Inspect</button>
+                      <button type="button" className="btn-secondary" onClick={() => setSelectedEvidence(m)}>Inspect</button>
                     </td>
                   </tr>
                 ))}
@@ -261,8 +277,8 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
           <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Page {page} of {Math.max(1, Math.ceil(total / 40))}</span>
           <div className="controls">
-            <button className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-            <button className="btn-secondary" disabled={page * 40 >= total} onClick={() => setPage(page + 1)}>Next</button>
+            <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+            <button type="button" className="btn-secondary" disabled={page * 40 >= total} onClick={() => setPage(page + 1)}>Next</button>
           </div>
         </div>
       </div>
@@ -271,7 +287,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
         <div className="panel" style={{ alignSelf: 'start' }}>
           <div className="panel-header">
             <h4 className="panel-title">{cveDetail.cve_id}</h4>
-            <button className="btn-secondary" onClick={() => setCveDetail(null)}>Close</button>
+            <button type="button" className="btn-secondary" onClick={() => setCveDetail(null)}>Close</button>
           </div>
           <p style={{ fontSize: 13 }}>{cveDetail.description || cveDetail.title}</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
@@ -314,7 +330,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
         <div className="panel" style={{ alignSelf: 'start' }}>
           <div className="panel-header">
             <h4 className="panel-title">Finding FND-{selectedEvidence.match_id}: {selectedEvidence.cve_id}</h4>
-            <button className="btn-secondary" onClick={() => setSelectedEvidence(null)}>Close</button>
+            <button type="button" className="btn-secondary" onClick={() => setSelectedEvidence(null)}>Close</button>
           </div>
           <p style={{ fontSize: 13 }}><strong>Package:</strong> {selectedEvidence.technology_name} (<code>{selectedEvidence.installed_version || 'UNKNOWN'}</code>)</p>
           <p style={{ fontSize: 13 }}><strong>Match Rationale:</strong> {selectedEvidence.rationale}</p>

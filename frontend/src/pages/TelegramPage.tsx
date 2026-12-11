@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, hasPermission } from '../api/client';
+import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 
 export const TelegramPage: React.FC = () => {
   const isAdmin = hasPermission('telegram.manage_recipients') || hasPermission('notifications.manage');
+  const [confirmDlg, setConfirmDlg] = useState<ConfirmDialogState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [status, setStatus] = useState<any>(null);
   const [recipients, setRecipients] = useState<any[]>([]);
@@ -197,19 +200,29 @@ export const TelegramPage: React.FC = () => {
     }
   };
 
-  const handleRemoveRecipient = async (r: any) => {
-    if (!window.confirm(`Remove Telegram recipient ${r.full_name} (${r.masked_chat_id})? Delivery audit history will be preserved.`)) {
-      return;
-    }
-    setMsg('');
-    setErrMsg('');
-    try {
-      const res = await apiFetch<any>(`/telegram/recipients/${r.id}`, { method: 'DELETE' });
-      setMsg(`Removed Telegram recipient ${res.full_name} (${res.masked_chat_id}).`);
-      await loadAll();
-    } catch (e: any) {
-      setErrMsg(e.message);
-    }
+  const handleRemoveRecipient = (r: any) => {
+    setConfirmDlg({
+      title: 'Remove Telegram Recipient',
+      message: `Remove Telegram recipient ${r.full_name} (${r.masked_chat_id})? Delivery audit history will be preserved.`,
+      confirmLabel: 'Remove Recipient',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        setMsg('');
+        setErrMsg('');
+        try {
+          const res = await apiFetch<any>(`/telegram/recipients/${r.id}`, { method: 'DELETE' });
+          setMsg(`Removed Telegram recipient ${res.full_name} (${res.masked_chat_id}).`);
+          setConfirmDlg(null);
+          await loadAll();
+        } catch (e: any) {
+          setErrMsg(e.message);
+          setConfirmDlg(null);
+        } finally {
+          setConfirmBusy(false);
+        }
+      },
+    });
   };
 
   const handleSendTest = async (e: React.FormEvent) => {
@@ -300,7 +313,7 @@ export const TelegramPage: React.FC = () => {
               )}
               {isAdmin && (
                 <div style={{ marginTop: 8 }}>
-                  <button className="btn" onClick={handleTestConnection} disabled={testingConn}>
+                  <button type="button" className="btn" onClick={handleTestConnection} disabled={testingConn}>
                     {testingConn ? 'Testing Bot API...' : 'Test Bot Connection (getMe)'}
                   </button>
                 </div>
@@ -362,7 +375,7 @@ export const TelegramPage: React.FC = () => {
         <div className="panel-header">
           <h3 className="panel-title">B. Secure Telegram Account Linking & Recipient Approval</h3>
           {isAdmin && (
-            <button className="btn-secondary" onClick={handleSyncStartUpdates}>
+            <button type="button" className="btn-secondary" onClick={handleSyncStartUpdates}>
               Sync /start Updates from Bot
             </button>
           )}
@@ -490,21 +503,22 @@ export const TelegramPage: React.FC = () => {
                         <td style={{ fontSize: 12 }}>{r.approved_by || '—'}</td>
                         <td className="controls">
                           {r.status !== 'APPROVED' && r.status !== 'DISABLED' && (
-                            <button className="btn" onClick={() => handleRecipientAction(r.id, 'approve')}>Approve</button>
+                            <button type="button" className="btn" onClick={() => handleRecipientAction(r.id, 'approve')}>Approve</button>
                           )}
                           {r.status === 'PENDING' && (
-                            <button className="btn-secondary" onClick={() => handleRecipientAction(r.id, 'reject')}>Reject</button>
+                            <button type="button" className="btn-secondary" onClick={() => handleRecipientAction(r.id, 'reject')}>Reject</button>
                           )}
                           {r.status === 'APPROVED' && r.is_active && (
-                            <button className="btn-secondary" onClick={() => handleRecipientAction(r.id, 'disable')}>Disable</button>
+                            <button type="button" className="btn-secondary" onClick={() => handleRecipientAction(r.id, 'disable')}>Disable</button>
                           )}
                           {r.status === 'DISABLED' && (
-                            <button className="btn" onClick={() => handleRecipientAction(r.id, 'enable')}>Re-enable</button>
+                            <button type="button" className="btn" onClick={() => handleRecipientAction(r.id, 'enable')}>Re-enable</button>
                           )}
                           {r.status !== 'DISABLED' && r.status !== 'REJECTED' && (
-                            <button className="btn-secondary" onClick={() => handleRecipientAction(r.id, 'revoke')}>Revoke</button>
+                            <button type="button" className="btn-secondary" onClick={() => handleRecipientAction(r.id, 'revoke')}>Revoke</button>
                           )}
                           <button
+                            type="button"
                             className="btn-secondary"
                             style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)' }}
                             onClick={() => handleRemoveRecipient(r)}
@@ -542,7 +556,7 @@ export const TelegramPage: React.FC = () => {
                       <td style={{ fontSize: 12 }}>{new Date(t.expires_at).toLocaleString()}</td>
                       <td>
                         {isAdmin && t.status === 'ACTIVE' && (
-                          <button className="btn-secondary" onClick={() => handleRevokeLinkToken(t.id)}>Revoke Token</button>
+                          <button type="button" className="btn-secondary" onClick={() => handleRevokeLinkToken(t.id)}>Revoke Token</button>
                         )}
                       </td>
                     </tr>
@@ -609,7 +623,7 @@ export const TelegramPage: React.FC = () => {
               <option value="PENDING">PENDING</option>
             </select>
             {isAdmin && (
-              <button className="btn-secondary" onClick={handleRetryFailed} disabled={retrying}>
+              <button type="button" className="btn-secondary" onClick={handleRetryFailed} disabled={retrying}>
                 {retrying ? 'Retrying...' : 'Retry Pending Deliveries'}
               </button>
             )}
@@ -663,6 +677,7 @@ export const TelegramPage: React.FC = () => {
           </table>
         </div>
       </div>
+      <ConfirmDialog dialog={confirmDlg} busy={confirmBusy} onCancel={() => setConfirmDlg(null)} />
     </div>
   );
 };

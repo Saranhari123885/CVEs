@@ -116,7 +116,7 @@ export const OverviewPage: React.FC<Props> = ({ data, onSyncNow, syncing, onNavi
           <div className="panel-header">
             <h3 className="panel-title">Severity Distribution (Active Findings)</h3>
             {selectedSeverity && (
-              <button className="btn-secondary" onClick={() => setSelectedSeverity(null)}>
+              <button type="button" className="btn-secondary" onClick={() => setSelectedSeverity(null)}>
                 Clear Filter ({selectedSeverity})
               </button>
             )}
@@ -145,7 +145,7 @@ export const OverviewPage: React.FC<Props> = ({ data, onSyncNow, syncing, onNavi
           <div style={{ marginTop: 14, display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-secondary)' }}>
             <span>Open Alerts Ratio: <strong>{openPct}%</strong> Open ({openTotal}) / <strong>{100 - openPct}%</strong> Resolved ({resolvedTotal})</span>
             {onNavigate && (
-              <button className="btn-secondary" onClick={() => onNavigate('findings')}>
+              <button type="button" className="btn-secondary" onClick={() => onNavigate('findings')}>
                 Inspect Findings
               </button>
             )}
@@ -281,7 +281,7 @@ export const OverviewPage: React.FC<Props> = ({ data, onSyncNow, syncing, onNavi
           <div className="panel-header">
             <h3 className="panel-title">CVE Intelligence Sources & Manual Scan</h3>
             {hasPermission('cve.manage') && (
-              <button className="btn" onClick={onSyncNow} disabled={syncing}>
+              <button type="button" className="btn" onClick={onSyncNow} disabled={syncing}>
                 {syncing ? 'Synchronizing...' : 'Run Sync & Scan Now'}
               </button>
             )}

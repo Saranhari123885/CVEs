@@ -108,7 +108,7 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers,
   });
 
-  const skipRefreshPaths = ['/auth/login', '/auth/refresh', '/auth/forgot-password', '/auth/reset-password', '/auth/setup-password'];
+  const skipRefreshPaths = ['/auth/login', '/auth/logout', '/auth/refresh', '/auth/forgot-password', '/auth/reset-password', '/auth/setup-password'];
   if (res.status === 401 && !skipRefreshPaths.some((p) => path.startsWith(p))) {
     const refreshed = await tryRefreshSession();
     if (refreshed) {

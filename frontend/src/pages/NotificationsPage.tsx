@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, getSavedUser, hasPermission } from '../api/client';
+import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 import { TelegramPage } from './TelegramPage';
 
 type NotifTab = 'telegram' | 'push' | 'policies' | 'outbox' | 'whatsapp';
@@ -165,6 +166,8 @@ export const NotificationsPage: React.FC = () => {
   const [msg, setMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const [pushDiagnostic, setPushDiagnostic] = useState<PushDiagnosticReport | null>(null);
+  const [confirmDlg, setConfirmDlg] = useState<ConfirmDialogState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Browser Push state
   const [vapidInfo, setVapidInfo] = useState<any>(null);
@@ -443,19 +446,29 @@ export const NotificationsPage: React.FC = () => {
     }
   };
 
-  const handleRemovePushSub = async (s: any) => {
-    if (!window.confirm(`Remove browser push subscription '${s.device_label}' (${s.masked_endpoint})?`)) {
-      return;
-    }
-    setMsg('');
-    setErrMsg('');
-    try {
-      await apiFetch(`/push/subscriptions/${s.id}`, { method: 'DELETE' });
-      setMsg(`Removed browser push subscription '${s.device_label}'.`);
-      await loadTabData();
-    } catch (e: any) {
-      setErrMsg(e.message);
-    }
+  const handleRemovePushSub = (s: any) => {
+    setConfirmDlg({
+      title: 'Remove Browser Push Subscription',
+      message: `Remove browser push subscription '${s.device_label}' (${s.masked_endpoint})?`,
+      confirmLabel: 'Remove Subscription',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        setMsg('');
+        setErrMsg('');
+        try {
+          await apiFetch(`/push/subscriptions/${s.id}`, { method: 'DELETE' });
+          setMsg(`Removed browser push subscription '${s.device_label}'.`);
+          setConfirmDlg(null);
+          await loadTabData();
+        } catch (e: any) {
+          setErrMsg(e.message);
+          setConfirmDlg(null);
+        } finally {
+          setConfirmBusy(false);
+        }
+      },
+    });
   };
 
   const handleSendTestPush = async (subId?: number) => {
@@ -537,11 +550,11 @@ export const NotificationsPage: React.FC = () => {
   return (
     <div>
       <div className="tabs">
-        <button className={`tab-btn ${tab === 'telegram' ? 'active' : ''}`} onClick={() => setTab('telegram')}>1. Telegram Bot</button>
-        <button className={`tab-btn ${tab === 'push' ? 'active' : ''}`} onClick={() => setTab('push')}>2. Browser Push Notifications</button>
-        <button className={`tab-btn ${tab === 'policies' ? 'active' : ''}`} onClick={() => setTab('policies')}>3. Policies & Preferences</button>
-        <button className={`tab-btn ${tab === 'outbox' ? 'active' : ''}`} onClick={() => setTab('outbox')}>4. Real-Time Outbox & History</button>
-        <button className={`tab-btn ${tab === 'whatsapp' ? 'active' : ''}`} onClick={() => setTab('whatsapp')}>5. WhatsApp Cloud API</button>
+        <button type="button" className={`tab-btn ${tab === 'telegram' ? 'active' : ''}`} onClick={() => setTab('telegram')}>1. Telegram Bot</button>
+        <button type="button" className={`tab-btn ${tab === 'push' ? 'active' : ''}`} onClick={() => setTab('push')}>2. Browser Push Notifications</button>
+        <button type="button" className={`tab-btn ${tab === 'policies' ? 'active' : ''}`} onClick={() => setTab('policies')}>3. Policies & Preferences</button>
+        <button type="button" className={`tab-btn ${tab === 'outbox' ? 'active' : ''}`} onClick={() => setTab('outbox')}>4. Real-Time Outbox & History</button>
+        <button type="button" className={`tab-btn ${tab === 'whatsapp' ? 'active' : ''}`} onClick={() => setTab('whatsapp')}>5. WhatsApp Cloud API</button>
       </div>
 
       {msg && <div className="banner-ok">{msg}</div>}
@@ -582,10 +595,11 @@ export const NotificationsPage: React.FC = () => {
                   onChange={(e) => setDeviceLabel(e.target.value)}
                   placeholder="Device label (e.g., SecOps Chrome)"
                 />
-                <button className="btn" onClick={handleEnableBrowserPush} disabled={subscribing}>
+                <button type="button" className="btn" onClick={handleEnableBrowserPush} disabled={subscribing}>
                   {subscribing ? 'Subscribing...' : 'Enable Browser Notifications'}
                 </button>
                 <button
+                  type="button"
                   className="btn-secondary"
                   disabled={!pushSubs.some((s) => s.user_id === user?.id && s.is_active)}
                   title={
@@ -674,9 +688,10 @@ export const NotificationsPage: React.FC = () => {
                         <td><span className={`badge ${s.status === 'ACTIVE' ? 'badge-ok' : 'badge-critical'}`}>{s.status}</span></td>
                         <td style={{ fontSize: 12 }}>{s.last_success_at ? new Date(s.last_success_at).toLocaleString() : '—'}</td>
                         <td className="controls">
-                          {s.is_active && <button className="btn-secondary" onClick={() => handleSendTestPush(s.id)}>Test</button>}
-                          {s.is_active && <button className="btn-secondary" onClick={() => handleDisablePushSub(s.id)}>Disable</button>}
+                          {s.is_active && <button type="button" className="btn-secondary" onClick={() => handleSendTestPush(s.id)}>Test</button>}
+                          {s.is_active && <button type="button" className="btn-secondary" onClick={() => handleDisablePushSub(s.id)}>Disable</button>}
                           <button
+                            type="button"
                             className="btn-secondary"
                             style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)' }}
                             onClick={() => handleRemovePushSub(s)}
@@ -810,8 +825,8 @@ export const NotificationsPage: React.FC = () => {
                 <span>Enable Personal Quiet Hours (UTC)</span>
               </label>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div className="form-group"><label>Start (HH:MM)</label><input pattern="^\d{2}:\d{2}$" title="Use 24-hour HH:MM format" value={userPref.quiet_hours_start} onChange={(e) => setUserPref({ ...userPref, quiet_hours_start: e.target.value })} /></div>
-                <div className="form-group"><label>End (HH:MM)</label><input pattern="^\d{2}:\d{2}$" title="Use 24-hour HH:MM format" value={userPref.quiet_hours_end} onChange={(e) => setUserPref({ ...userPref, quiet_hours_end: e.target.value })} /></div>
+                <div className="form-group"><label>Start (HH:MM)</label><input pattern="^\d{2}:\d{2}$" title="Use 24-hour HH:MM format" value={userPref.quiet_hours_start || '22:00'} onChange={(e) => setUserPref({ ...userPref, quiet_hours_start: e.target.value })} /></div>
+                <div className="form-group"><label>End (HH:MM)</label><input pattern="^\d{2}:\d{2}$" title="Use 24-hour HH:MM format" value={userPref.quiet_hours_end || '07:00'} onChange={(e) => setUserPref({ ...userPref, quiet_hours_end: e.target.value })} /></div>
               </div>
               <div><button className="btn" type="submit">Save My Preferences</button></div>
             </form>
@@ -825,7 +840,7 @@ export const NotificationsPage: React.FC = () => {
             <div className="panel">
               <div className="panel-header">
                 <h3 className="panel-title">Transactional Notification Outbox Queue</h3>
-                <button className="btn-secondary" onClick={handleProcessOutbox}>Process Pending Queue Now</button>
+                <button type="button" className="btn-secondary" onClick={handleProcessOutbox}>Process Pending Queue Now</button>
               </div>
               <div className="controls" style={{ marginBottom: 12 }}>
                 <span className="badge badge-info">PENDING: {outbox.counts.PENDING}</span>
@@ -914,6 +929,7 @@ export const NotificationsPage: React.FC = () => {
           </div>
         </div>
       )}
+      <ConfirmDialog dialog={confirmDlg} busy={confirmBusy} onCancel={() => setConfirmDlg(null)} />
     </div>
   );
 };

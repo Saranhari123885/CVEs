@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Plus, RefreshCw, UserCheck, UserX } from 'lucide-react';
 import { apiFetch, getSavedUser, hasPermission } from '../api/client';
+import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 
 export const UsersPage: React.FC = () => {
   const me = getSavedUser();
@@ -10,6 +11,8 @@ export const UsersPage: React.FC = () => {
   const canSuspend = hasPermission('users.suspend');
   const canResetPwd = hasPermission('users.reset_password');
   const canAssignRole = hasPermission('roles.assign') || hasPermission('roles.manage');
+  const [confirmDlg, setConfirmDlg] = useState<ConfirmDialogState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [users, setUsers] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>(null);
@@ -229,27 +232,65 @@ export const UsersPage: React.FC = () => {
     }
   };
 
-  const handleLifecycleAction = async (u: any, action: 'suspend' | 'deactivate' | 'reactivate' | 'revoke-sessions' | 'force-password-change') => {
-    const labels: Record<string, string> = {
-      suspend: `Suspend employee ${u.full_name || u.username} (${u.employee_id || u.id})? Active sessions will be revoked immediately.`,
-      deactivate: `Deactivate employee ${u.full_name || u.username}? Account login will be blocked and active sessions revoked.`,
-      reactivate: `Reactivate employee ${u.full_name || u.username}?`,
-      'revoke-sessions': `Revoke all active login sessions for ${u.full_name || u.username}?`,
-      'force-password-change': `Require ${u.full_name || u.username} to change password on next login?`,
+  const handleLifecycleAction = (u: any, action: 'suspend' | 'deactivate' | 'reactivate' | 'revoke-sessions' | 'force-password-change') => {
+    const labels: Record<string, { title: string; message: string; confirmLabel: string; danger: boolean }> = {
+      suspend: {
+        title: 'Suspend Employee Account',
+        message: `Suspend employee ${u.full_name || u.username} (${u.employee_id || u.id})? Active sessions will be revoked immediately.`,
+        confirmLabel: 'Suspend Account',
+        danger: true,
+      },
+      deactivate: {
+        title: 'Deactivate Employee Account',
+        message: `Deactivate employee ${u.full_name || u.username}? Account login will be blocked and active sessions revoked.`,
+        confirmLabel: 'Deactivate Account',
+        danger: true,
+      },
+      reactivate: {
+        title: 'Reactivate Employee Account',
+        message: `Reactivate employee ${u.full_name || u.username}?`,
+        confirmLabel: 'Reactivate Account',
+        danger: false,
+      },
+      'revoke-sessions': {
+        title: 'Revoke Active Sessions',
+        message: `Revoke all active login sessions for ${u.full_name || u.username}?`,
+        confirmLabel: 'Revoke Sessions',
+        danger: true,
+      },
+      'force-password-change': {
+        title: 'Force Password Change',
+        message: `Require ${u.full_name || u.username} to change password on next login?`,
+        confirmLabel: 'Require Change',
+        danger: false,
+      },
     };
-    if (!window.confirm(labels[action])) return;
-    setMsg('');
-    setErrMsg('');
-    try {
-      const res = await apiFetch(`/users/${u.id}/${action}`, { method: 'POST' });
-      setMsg(res.message || `Action ${action} completed.`);
-      await load();
-      if (detailData?.user?.id === u.id) {
-        await openDetail(u.id);
-      }
-    } catch (err: any) {
-      setErrMsg(err.message || `Action ${action} failed.`);
-    }
+    const meta = labels[action];
+    setConfirmDlg({
+      title: meta.title,
+      message: meta.message,
+      confirmLabel: meta.confirmLabel,
+      danger: meta.danger,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        setMsg('');
+        setErrMsg('');
+        try {
+          const res = await apiFetch(`/users/${u.id}/${action}`, { method: 'POST' });
+          setMsg(res.message || `Action ${action} completed.`);
+          setConfirmDlg(null);
+          await load();
+          if (detailData?.user?.id === u.id) {
+            await openDetail(u.id);
+          }
+        } catch (err: any) {
+          setErrMsg(err.message || `Action ${action} failed.`);
+          setConfirmDlg(null);
+        } finally {
+          setConfirmBusy(false);
+        }
+      },
+    });
   };
 
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
@@ -334,11 +375,11 @@ export const UsersPage: React.FC = () => {
           <div className="panel-header">
             <h4 className="panel-title">Single-Display Credential Handoff — {oneTimeSecret.title}</h4>
             <div className="controls">
-              <button className="btn-secondary" onClick={() => setRevealSecret(!revealSecret)}>
+              <button type="button" className="btn-secondary" onClick={() => setRevealSecret(!revealSecret)}>
                 {revealSecret ? <EyeOff size={14} /> : <Eye size={14} />}
                 <span>{revealSecret ? 'Hide' : 'Reveal'}</span>
               </button>
-              <button className="btn-secondary" onClick={() => setOneTimeSecret(null)}>Dismiss (Clear from Screen)</button>
+              <button type="button" className="btn-secondary" onClick={() => setOneTimeSecret(null)}>Dismiss (Clear from Screen)</button>
             </div>
           </div>
           <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
@@ -362,7 +403,7 @@ export const UsersPage: React.FC = () => {
         <div className="panel" style={{ marginBottom: 16 }}>
           <div className="panel-header">
             <h3 className="panel-title">Create Enterprise Employee Account</h3>
-            <button className="btn-secondary" onClick={() => setCreateOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => setCreateOpen(false)}>Cancel</button>
           </div>
           <form onSubmit={handleCreateEmployee}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
@@ -443,7 +484,7 @@ export const UsersPage: React.FC = () => {
         <div className="panel" style={{ marginBottom: 16 }}>
           <div className="panel-header">
             <h4 className="panel-title">Edit Employee: {editUser.full_name} ({editUser.employee_id})</h4>
-            <button className="btn-secondary" onClick={() => setEditUser(null)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => setEditUser(null)}>Cancel</button>
           </div>
           <form onSubmit={handleUpdateEmployee} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
             <div className="form-group"><label>Employee ID</label><input required value={editForm.employee_id} onChange={(e) => setEditForm({ ...editForm, employee_id: e.target.value })} /></div>
@@ -475,7 +516,7 @@ export const UsersPage: React.FC = () => {
         <div className="panel" style={{ marginBottom: 16 }}>
           <div className="panel-header">
             <h4 className="panel-title">Reset Password for {resetTarget.full_name} ({resetTarget.employee_id})</h4>
-            <button className="btn-secondary" onClick={() => setResetTarget(null)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => setResetTarget(null)}>Cancel</button>
           </div>
           <form onSubmit={handleResetPasswordSubmit} className="controls">
             <select value={resetMode} onChange={(e) => setResetMode(e.target.value as any)}>
@@ -527,9 +568,9 @@ export const UsersPage: React.FC = () => {
                 <option value="SUSPENDED">SUSPENDED</option>
                 <option value="DEACTIVATED">DEACTIVATED</option>
               </select>
-              <button className="btn-secondary" aria-label="Refresh employee list" onClick={() => { if (page === 1) load(); else setPage(1); }}><RefreshCw size={14} /></button>
+              <button type="button" className="btn-secondary" aria-label="Refresh employee list" onClick={() => { if (page === 1) load(); else setPage(1); }}><RefreshCw size={14} /></button>
               {canCreate && (
-                <button className="btn" onClick={() => setCreateOpen(!createOpen)}>
+                <button type="button" className="btn" onClick={() => setCreateOpen(!createOpen)}>
                   <Plus size={14} /> Create Employee
                 </button>
               )}
@@ -578,23 +619,23 @@ export const UsersPage: React.FC = () => {
                       <td style={{ fontSize: 11 }}>{u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'}</td>
                       <td>
                         <div className="controls">
-                          <button className="btn-secondary" onClick={() => openDetail(u.id)}>View</button>
+                          <button type="button" className="btn-secondary" onClick={() => openDetail(u.id)}>View</button>
                           {canUpdate && !protectedSuper && (
-                            <button className="btn-secondary" onClick={() => openEdit(u)}>Edit</button>
+                            <button type="button" className="btn-secondary" onClick={() => openEdit(u)}>Edit</button>
                           )}
                           {canSuspend && !protectedSuper && u.id !== me?.id && (
                             u.account_status === 'ACTIVE' ? (
-                              <button className="btn-secondary" title="Suspend" onClick={() => handleLifecycleAction(u, 'suspend')}>
+                              <button type="button" className="btn-secondary" title="Suspend" onClick={() => handleLifecycleAction(u, 'suspend')}>
                                 <UserX size={13} />
                               </button>
                             ) : (
-                              <button className="btn-secondary" title="Reactivate" onClick={() => handleLifecycleAction(u, 'reactivate')}>
+                              <button type="button" className="btn-secondary" title="Reactivate" onClick={() => handleLifecycleAction(u, 'reactivate')}>
                                 <UserCheck size={13} />
                               </button>
                             )
                           )}
                           {canResetPwd && !protectedSuper && (
-                            <button className="btn-secondary" title="Reset Password" onClick={() => setResetTarget(u)}>
+                            <button type="button" className="btn-secondary" title="Reset Password" onClick={() => setResetTarget(u)}>
                               <KeyRound size={13} />
                             </button>
                           )}
@@ -610,8 +651,8 @@ export const UsersPage: React.FC = () => {
           <div className="controls" style={{ justifyContent: 'space-between', marginTop: 12 }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Page {page} of {totalPages}</span>
             <div className="controls">
-              <button className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</button>
-              <button className="btn-secondary" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</button>
+              <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</button>
+              <button type="button" className="btn-secondary" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</button>
             </div>
           </div>
         </div>
@@ -620,7 +661,7 @@ export const UsersPage: React.FC = () => {
           <div className="panel" style={{ alignSelf: 'start' }}>
             <div className="panel-header">
               <h4 className="panel-title">{detailData.user.full_name} ({detailData.user.employee_id})</h4>
-              <button className="btn-secondary" onClick={() => setDetailData(null)}>Close</button>
+              <button type="button" className="btn-secondary" onClick={() => setDetailData(null)}>Close</button>
             </div>
             <div style={{ fontSize: 12, display: 'grid', gap: 6 }}>
               <div><strong>Email:</strong> {detailData.user.email}</div>
@@ -635,12 +676,12 @@ export const UsersPage: React.FC = () => {
               <div className="controls" style={{ marginTop: 12 }}>
                 {canSuspend && detailData.user.id !== me?.id && (
                   <>
-                    <button className="btn-secondary" onClick={() => handleLifecycleAction(detailData.user, 'deactivate')}>Deactivate</button>
-                    <button className="btn-secondary" onClick={() => handleLifecycleAction(detailData.user, 'revoke-sessions')}>Revoke Sessions</button>
+                    <button type="button" className="btn-secondary" onClick={() => handleLifecycleAction(detailData.user, 'deactivate')}>Deactivate</button>
+                    <button type="button" className="btn-secondary" onClick={() => handleLifecycleAction(detailData.user, 'revoke-sessions')}>Revoke Sessions</button>
                   </>
                 )}
                 {canResetPwd && (
-                  <button className="btn-secondary" onClick={() => handleLifecycleAction(detailData.user, 'force-password-change')}>Force Pwd Change</button>
+                  <button type="button" className="btn-secondary" onClick={() => handleLifecycleAction(detailData.user, 'force-password-change')}>Force Pwd Change</button>
                 )}
               </div>
             )}
@@ -673,6 +714,7 @@ export const UsersPage: React.FC = () => {
           </div>
         )}
       </div>
+      <ConfirmDialog dialog={confirmDlg} busy={confirmBusy} onCancel={() => setConfirmDlg(null)} />
     </div>
   );
 };

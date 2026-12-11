@@ -52,4 +52,20 @@ describe('Frontend API client & RBAC helpers', () => {
     expect(reqInit.credentials).toBe('include');
     expect(reqInit.headers['X-CSRF-Token']).toBe('CSRF_TEST_VAL');
   });
+
+  it('does not trigger session refresh when /auth/logout returns 401', async () => {
+    vi.stubGlobal('document', { cookie: 'cvewatch_csrf=CSRF_LOGOUT_VAL' });
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      json: async () => ({ detail: 'Session expired' }),
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({ status: 401 });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/auth/logout');
+    expect(mockFetch.mock.calls[0][1].headers['X-CSRF-Token']).toBe('CSRF_LOGOUT_VAL');
+  });
 });

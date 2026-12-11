@@ -102,7 +102,7 @@ class Settings(BaseSettings):
 
     # Security / CORS / Rate Limiting
     ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
-    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 120
+    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 600
 
     @field_validator("MONITOR_INTERVAL_MINUTES")
     @classmethod

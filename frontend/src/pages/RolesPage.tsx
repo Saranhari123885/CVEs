@@ -110,7 +110,7 @@ export const RolesPage: React.FC = () => {
             </div>
           </div>
           {canManageRoles && (
-            <button className="btn" onClick={() => setCreateOpen(!createOpen)}>
+            <button type="button" className="btn" onClick={() => setCreateOpen(!createOpen)}>
               <Plus size={14} /> Create Custom Role
             </button>
           )}
@@ -133,11 +133,11 @@ export const RolesPage: React.FC = () => {
                 {canManageRoles && r.name !== 'SUPER_ADMIN' && (
                   editingRole === r.name ? (
                     <div className="controls">
-                      <button className="btn" disabled={saving} onClick={saveRolePerms}><Save size={13} /> Save</button>
-                      <button className="btn-secondary" onClick={() => setEditingRole('')}>Cancel</button>
+                      <button type="button" className="btn" disabled={saving} onClick={saveRolePerms}><Save size={13} /> Save</button>
+                      <button type="button" className="btn-secondary" onClick={() => setEditingRole('')}>Cancel</button>
                     </div>
                   ) : (
-                    <button className="btn-secondary" onClick={() => startEdit(r)}>Edit Matrix</button>
+                    <button type="button" className="btn-secondary" onClick={() => startEdit(r)}>Edit Matrix</button>
                   )
                 )}
                 {r.name === 'SUPER_ADMIN' && (
@@ -153,7 +153,7 @@ export const RolesPage: React.FC = () => {
         <div className="panel" style={{ marginBottom: 16 }}>
           <div className="panel-header">
             <h4 className="panel-title">Create Custom Security Role</h4>
-            <button className="btn-secondary" onClick={() => setCreateOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => setCreateOpen(false)}>Cancel</button>
           </div>
           <form onSubmit={handleCreateCustomRole}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>

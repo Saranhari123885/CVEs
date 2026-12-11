@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, downloadCsv, hasPermission } from '../api/client';
+import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 
 interface Props {
   mode: 'monitoring' | 'sources' | 'reports' | 'recipients' | 'settings' | 'audit';
 }
 
 export const OperationsPage: React.FC<Props> = ({ mode }) => {
+  const [confirmDlg, setConfirmDlg] = useState<ConfirmDialogState | null>(null);
   const [jobsData, setJobsData] = useState<any>({ scheduler: {}, jobs: [] });
   const [sources, setSources] = useState<any[]>([]);
   const [recipients, setRecipients] = useState<any[]>([]);
@@ -134,28 +136,40 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
     }
   };
 
-  const sendTestMessage = async (r: any, simulateFailure: boolean = false) => {
-    setStatusMsg('');
+  const sendTestMessage = (r: any, simulateFailure: boolean = false) => {
     const isLive = runtime?.whatsapp_mode === 'live';
-    if (!simulateFailure) {
-      const promptMsg = isLive
-        ? `CONFIRM LIVE WHATSAPP TEST:\nRecipient: ${r.full_name} (${r.whatsapp_number_masked})\nMode: LIVE (Meta Cloud API)\n\nSend a real WhatsApp test message to this authorized recipient?`
-        : `Send simulated mock test message to ${r.full_name} (${r.whatsapp_number_masked})?`;
-      if (!window.confirm(promptMsg)) return;
+    const runSend = async () => {
+      setStatusMsg('');
+      setTestingId(r.id);
+      try {
+        const res = await apiFetch(`/settings/recipients/${r.id}/send-test`, {
+          method: 'POST',
+          body: JSON.stringify({ simulate_failure: simulateFailure, confirm_live: isLive }),
+        });
+        const idInfo = res.provider_message_id ? ` | Meta ID: ${res.provider_message_id}` : '';
+        setStatusMsg(`${res.message || `Status: ${res.delivery_status}`}${idInfo}`);
+        setConfirmDlg(null);
+      } catch (err: any) {
+        setStatusMsg(`Test notification error: ${err.message}`);
+        setConfirmDlg(null);
+      } finally {
+        setTestingId(null);
+      }
+    };
+    if (simulateFailure) {
+      void runSend();
+      return;
     }
-    setTestingId(r.id);
-    try {
-      const res = await apiFetch(`/settings/recipients/${r.id}/send-test`, {
-        method: 'POST',
-        body: JSON.stringify({ simulate_failure: simulateFailure, confirm_live: isLive }),
-      });
-      const idInfo = res.provider_message_id ? ` | Meta ID: ${res.provider_message_id}` : '';
-      setStatusMsg(`${res.message || `Status: ${res.delivery_status}`}${idInfo}`);
-    } catch (err: any) {
-      setStatusMsg(`Test notification error: ${err.message}`);
-    } finally {
-      setTestingId(null);
-    }
+    const promptMsg = isLive
+      ? `CONFIRM LIVE WHATSAPP TEST:\nRecipient: ${r.full_name} (${r.whatsapp_number_masked})\nMode: LIVE (Meta Cloud API)\n\nSend a real WhatsApp test message to this authorized recipient?`
+      : `Send simulated mock test message to ${r.full_name} (${r.whatsapp_number_masked})?`;
+    setConfirmDlg({
+      title: isLive ? 'Confirm LIVE WhatsApp Test' : 'Send Mock WhatsApp Test',
+      message: promptMsg,
+      confirmLabel: isLive ? 'Send Live Test' : 'Send Mock Test',
+      danger: isLive,
+      onConfirm: runSend,
+    });
   };
 
   const removeRecipient = async (id: number) => {
@@ -174,7 +188,7 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
         <div className="panel-header">
           <h3 className="panel-title">5-Minute Monitoring Scheduler & Job History</h3>
           {hasPermission('cve.manage') && (
-            <button className="btn" onClick={handleManualSync} disabled={syncing}>
+            <button type="button" className="btn" onClick={handleManualSync} disabled={syncing}>
               {syncing ? 'Running Sync...' : 'Trigger Manual Sync'}
             </button>
           )}
@@ -232,7 +246,7 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
                   <td>{s.records_collected}</td>
                   <td>
                     {hasPermission('cve.manage') && (
-                      <button className="btn-secondary" onClick={() => toggleSource(s.name, s.enabled)}>
+                      <button type="button" className="btn-secondary" onClick={() => toggleSource(s.name, s.enabled)}>
                         {s.enabled ? 'Disable' : 'Enable'}
                       </button>
                     )}
@@ -253,6 +267,7 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
         <p style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
           All reports include UTC generation timestamps, source attribution, and audit logging. Access-controlled by RBAC.
         </p>
+        {statusMsg && <div className="banner-warn">{statusMsg}</div>}
         <div className="table-wrap">
           <table>
             <thead><tr><th>Report</th><th>CSV</th><th>Excel (.xlsx)</th><th>PDF</th></tr></thead>
@@ -261,17 +276,17 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
                 <tr key={rt.id}>
                   <td><strong>{rt.label}</strong></td>
                   <td>
-                    <button className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${rt.id}&fmt=csv`, `${rt.id}.csv`)}>
+                    <button type="button" className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${rt.id}&fmt=csv`, `${rt.id}.csv`).catch((err: any) => setStatusMsg(err.message || 'CSV export failed.'))}>
                       CSV
                     </button>
                   </td>
                   <td>
-                    <button className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${rt.id}&fmt=xlsx`, `${rt.id}.xlsx`)}>
+                    <button type="button" className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${rt.id}&fmt=xlsx`, `${rt.id}.xlsx`).catch((err: any) => setStatusMsg(err.message || 'Excel export failed.'))}>
                       Excel
                     </button>
                   </td>
                   <td>
-                    <button className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${rt.id}&fmt=pdf`, `${rt.id}.pdf`)}>
+                    <button type="button" className="btn-secondary" onClick={() => downloadCsv(`/reports/download?report_type=${rt.id}&fmt=pdf`, `${rt.id}.pdf`).catch((err: any) => setStatusMsg(err.message || 'PDF export failed.'))}>
                       PDF
                     </button>
                   </td>
@@ -343,6 +358,7 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
                   <td style={{ fontSize: 12 }}>{r.created_at ? new Date(r.created_at).toLocaleString() : 'N/A'}</td>
                   <td className="controls">
                     <button
+                      type="button"
                       className="btn"
                       disabled={!r.is_allowlisted || testingId === r.id}
                       onClick={() => sendTestMessage(r, false)}
@@ -352,6 +368,7 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
                     </button>
                     {!isLive && (
                       <button
+                        type="button"
                         className="btn-secondary"
                         disabled={!r.is_allowlisted || testingId === r.id}
                         onClick={() => sendTestMessage(r, true)}
@@ -360,14 +377,15 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
                         Test Failure (Mock)
                       </button>
                     )}
-                    <button className="btn-secondary" onClick={() => toggleRecipient(r)}>{r.is_allowlisted ? 'Disable' : 'Enable'}</button>
-                    <button className="btn-secondary" onClick={() => removeRecipient(r.id)}>Remove</button>
+                    <button type="button" className="btn-secondary" onClick={() => toggleRecipient(r)}>{r.is_allowlisted ? 'Disable' : 'Enable'}</button>
+                    <button type="button" className="btn-secondary" onClick={() => removeRecipient(r.id)}>Remove</button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        <ConfirmDialog dialog={confirmDlg} busy={testingId !== null} onCancel={() => setConfirmDlg(null)} />
       </div>
     );
   }
@@ -392,7 +410,7 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
           <div className="panel-header">
             <h3 className="panel-title">WhatsApp Business Cloud API & Live Integration Status</h3>
             <div className="controls">
-              <button className="btn-secondary" onClick={verifyMetaConfig} disabled={verifyingMeta}>
+              <button type="button" className="btn-secondary" onClick={verifyMetaConfig} disabled={verifyingMeta}>
                 {verifyingMeta ? 'Verifying Meta...' : 'Verify Meta Config & Template'}
               </button>
               {runtime && (

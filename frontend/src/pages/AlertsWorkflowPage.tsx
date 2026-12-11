@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, hasPermission } from '../api/client';
+import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 
 interface Props {
   initialAlertUid?: string | null;
@@ -9,6 +10,7 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
   const isAdmin = hasPermission('notifications.manage');
   const canViewNotifs = hasPermission('notifications.view');
   const canInvestigate = hasPermission('findings.investigate');
+  const [confirmDlg, setConfirmDlg] = useState<ConfirmDialogState | null>(null);
 
   const [alerts, setAlerts] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -64,54 +66,79 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
     }
   }, [initialAlertUid]);
 
-  const sendAlertViaTelegram = async (a: any) => {
-    setMsg('');
-    if (!window.confirm(`Send Telegram alert for ${a.cve_id} (${a.priority_level}) to all approved active recipients?`)) return;
-    setSendingUid(a.alert_uid);
-    try {
-      const res = await apiFetch(`/alerts/${a.alert_uid}/send-telegram`, { method: 'POST' });
-      const summary = (res.deliveries || []).map((d: any) => `${d.recipient}: ${d.status}`).join(', ');
-      setMsg(`Alert ${a.alert_uid} dispatched to Telegram: ${summary}`);
-      load();
-    } catch (err: any) {
-      setMsg(`Telegram dispatch failed: ${err.message}`);
-    } finally {
-      setSendingUid('');
-    }
+  const sendAlertViaTelegram = (a: any) => {
+    setConfirmDlg({
+      title: 'Dispatch Telegram Alert',
+      message: `Send Telegram alert for ${a.cve_id} (${a.priority_level}) to all approved active recipients?`,
+      confirmLabel: 'Send Telegram Alert',
+      onConfirm: async () => {
+        setMsg('');
+        setSendingUid(a.alert_uid);
+        try {
+          const res = await apiFetch(`/alerts/${a.alert_uid}/send-telegram`, { method: 'POST' });
+          const summary = (res.deliveries || []).map((d: any) => `${d.recipient}: ${d.status}`).join(', ');
+          setMsg(`Alert ${a.alert_uid} dispatched to Telegram: ${summary}`);
+          setConfirmDlg(null);
+          load();
+        } catch (err: any) {
+          setMsg(`Telegram dispatch failed: ${err.message}`);
+          setConfirmDlg(null);
+        } finally {
+          setSendingUid('');
+        }
+      },
+    });
   };
 
-  const sendAlertViaPush = async (a: any) => {
-    setMsg('');
-    if (!window.confirm(`Send Browser Push alert for ${a.cve_id} (${a.priority_level}) to active subscribers?`)) return;
-    setSendingUid(a.alert_uid);
-    try {
-      const res = await apiFetch(`/alerts/${a.alert_uid}/send-push`, { method: 'POST' });
-      setMsg(`Alert ${a.alert_uid} Browser Push dispatched: sent=${res.push_sent}, failed=${res.push_failed}, expired=${res.push_expired}`);
-      load();
-    } catch (err: any) {
-      setMsg(`Browser Push dispatch failed: ${err.message}`);
-    } finally {
-      setSendingUid('');
-    }
+  const sendAlertViaPush = (a: any) => {
+    setConfirmDlg({
+      title: 'Dispatch Browser Push Alert',
+      message: `Send Browser Push alert for ${a.cve_id} (${a.priority_level}) to active subscribers?`,
+      confirmLabel: 'Send Push Alert',
+      onConfirm: async () => {
+        setMsg('');
+        setSendingUid(a.alert_uid);
+        try {
+          const res = await apiFetch(`/alerts/${a.alert_uid}/send-push`, { method: 'POST' });
+          setMsg(`Alert ${a.alert_uid} Browser Push dispatched: sent=${res.push_sent}, failed=${res.push_failed}, expired=${res.push_expired}`);
+          setConfirmDlg(null);
+          load();
+        } catch (err: any) {
+          setMsg(`Browser Push dispatch failed: ${err.message}`);
+          setConfirmDlg(null);
+        } finally {
+          setSendingUid('');
+        }
+      },
+    });
   };
 
-  const sendAlertViaWhatsApp = async (a: any) => {
-    setMsg('');
+  const sendAlertViaWhatsApp = (a: any) => {
     const isLive = runtime?.whatsapp_mode === 'live';
     const promptMsg = isLive
       ? `CONFIRM LIVE WHATSAPP ALERT:\nSend ${a.cve_id} (${a.priority_level}) for '${a.technology_name}' to allowlisted recipients?`
       : `Send simulated MOCK WhatsApp alert for ${a.cve_id} (${a.priority_level}) to allowlisted recipients?`;
-    if (!window.confirm(promptMsg)) return;
-    setSendingUid(a.alert_uid);
-    try {
-      const res = await apiFetch(`/alerts/${a.alert_uid}/send-whatsapp?confirm_live=${isLive}`, { method: 'POST' });
-      const summary = (res.deliveries || []).map((d: any) => `${d.recipient}: ${d.status}`).join(', ');
-      setMsg(`Alert ${a.alert_uid} WhatsApp (${res.mode.toUpperCase()}): ${summary}`);
-    } catch (err: any) {
-      setMsg(`WhatsApp dispatch failed: ${err.message}`);
-    } finally {
-      setSendingUid('');
-    }
+    setConfirmDlg({
+      title: isLive ? 'Confirm LIVE WhatsApp Alert' : 'Send Simulated WhatsApp Alert',
+      message: promptMsg,
+      confirmLabel: isLive ? 'Send Live WhatsApp' : 'Send Mock Alert',
+      danger: isLive,
+      onConfirm: async () => {
+        setMsg('');
+        setSendingUid(a.alert_uid);
+        try {
+          const res = await apiFetch(`/alerts/${a.alert_uid}/send-whatsapp?confirm_live=${isLive}`, { method: 'POST' });
+          const summary = (res.deliveries || []).map((d: any) => `${d.recipient}: ${d.status}`).join(', ');
+          setMsg(`Alert ${a.alert_uid} WhatsApp (${res.mode.toUpperCase()}): ${summary}`);
+          setConfirmDlg(null);
+        } catch (err: any) {
+          setMsg(`WhatsApp dispatch failed: ${err.message}`);
+          setConfirmDlg(null);
+        } finally {
+          setSendingUid('');
+        }
+      },
+    });
   };
 
   const submitInvestigation = async (e: React.FormEvent) => {
@@ -171,7 +198,7 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
               <option value="RESOLVED">RESOLVED</option>
               <option value="REOPENED">REOPENED</option>
             </select>
-            <button className="btn-secondary" onClick={load}>Filter</button>
+            <button type="button" className="btn-secondary" onClick={load}>Filter</button>
           </div>
         </div>
 
@@ -221,16 +248,16 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
                       )}
                     </td>
                     <td className="controls">
-                      <button className="btn-secondary" onClick={() => openDetail(a.alert_uid)}>Investigate</button>
+                      <button type="button" className="btn-secondary" onClick={() => openDetail(a.alert_uid)}>Investigate</button>
                       {isAdmin && (
                         <>
-                          <button className="btn" disabled={sendingUid === a.alert_uid} onClick={() => sendAlertViaTelegram(a)}>
+                          <button type="button" className="btn" disabled={sendingUid === a.alert_uid} onClick={() => sendAlertViaTelegram(a)}>
                             Telegram
                           </button>
-                          <button className="btn-secondary" disabled={sendingUid === a.alert_uid} onClick={() => sendAlertViaPush(a)}>
+                          <button type="button" className="btn-secondary" disabled={sendingUid === a.alert_uid} onClick={() => sendAlertViaPush(a)}>
                             Push
                           </button>
-                          <button className="btn-secondary" disabled={sendingUid === a.alert_uid} onClick={() => sendAlertViaWhatsApp(a)}>
+                          <button type="button" className="btn-secondary" disabled={sendingUid === a.alert_uid} onClick={() => sendAlertViaWhatsApp(a)}>
                             WhatsApp
                           </button>
                         </>
@@ -248,7 +275,7 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
         <div className="panel" style={{ alignSelf: 'start' }}>
           <div className="panel-header">
             <h4 className="panel-title">Case {detail.alert_uid} ({detail.status})</h4>
-            <button className="btn-secondary" onClick={() => setDetail(null)}>Close</button>
+            <button type="button" className="btn-secondary" onClick={() => setDetail(null)}>Close</button>
           </div>
           <p style={{ fontSize: 13 }}><strong>{detail.cve_id}</strong> on <strong>{detail.technology_name}</strong></p>
           <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{detail.summary?.rationale}</p>
@@ -302,6 +329,7 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
           ))}
         </div>
       )}
+      <ConfirmDialog dialog={confirmDlg} busy={Boolean(sendingUid)} onCancel={() => setConfirmDlg(null)} />
     </div>
   );
 };

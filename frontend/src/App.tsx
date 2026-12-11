@@ -23,6 +23,7 @@ import {
 import {
   apiFetch,
   clearAuth,
+  getSavedUser,
   hasPermission,
   setCurrentUser,
   setSessionExpiredHandler,
@@ -76,6 +77,7 @@ export function App() {
 
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [liveCount, setLiveCount] = useState(0);
   const [liveBanner, setLiveBanner] = useState<string>('');
@@ -208,8 +210,9 @@ export function App() {
         sseAttemptRef.current = attempt;
         const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(attempt - 1, 4)));
         reconnectTimer = window.setTimeout(async () => {
+          if (closed || !getSavedUser()) return;
           await tryRefreshSession().catch(() => false);
-          if (!closed) connectSse();
+          if (!closed && getSavedUser()) connectSse();
         }, delayMs);
       };
     };
@@ -321,15 +324,22 @@ export function App() {
   };
 
   const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
     try {
       await apiFetch('/auth/logout', { method: 'POST' });
     } catch {
-      // Clear local memory regardless
+      // Clear local memory regardless of backend connectivity/session state
     } finally {
       clearAuth();
       syncUserSession(null);
       setOverview(null);
+      setLiveBanner('');
+      setLiveCount(0);
       setChangePwdModalOpen(false);
+      setLoginErr('');
+      setAuthInfoMsg('');
+      setLoggingOut(false);
     }
   };
 
@@ -581,8 +591,8 @@ export function App() {
           <button className="btn" type="submit" disabled={authSubmitting} style={{ width: '100%', justifyContent: 'center' }}>
             {authSubmitting ? 'Updating...' : 'Update Password & Enter Dashboard'}
           </button>
-          <button type="button" className="btn-secondary" style={{ width: '100%', justifyContent: 'center', marginTop: 8 }} onClick={handleLogout}>
-            Sign Out
+          <button type="button" className="btn-secondary" style={{ width: '100%', justifyContent: 'center', marginTop: 8 }} disabled={loggingOut} onClick={handleLogout}>
+            {loggingOut ? 'Signing Out...' : 'Sign Out'}
           </button>
         </form>
       </div>
@@ -602,12 +612,13 @@ export function App() {
             <h1>TechStack CVE Watch</h1>
             <span>Enterprise SecOps</span>
           </div>
-          <button className="btn-secondary mobile-menu-btn" aria-label="Close navigation menu" onClick={() => setSidebarOpen(false)}>
+          <button type="button" className="btn-secondary mobile-menu-btn" aria-label="Close navigation menu" onClick={() => setSidebarOpen(false)}>
             <X size={14} />
           </button>
         </div>
         {visibleNav.map((item) => (
           <button
+            type="button"
             key={item.id}
             className={`nav-item ${section === item.id ? 'active' : ''}`}
             onClick={() => {
@@ -628,7 +639,7 @@ export function App() {
       <div className="main-area">
         <header className="topbar">
           <div className="controls">
-            <button className="btn-secondary mobile-menu-btn" aria-label="Open navigation menu" onClick={() => setSidebarOpen(true)}>
+            <button type="button" className="btn-secondary mobile-menu-btn" aria-label="Open navigation menu" onClick={() => setSidebarOpen(true)}>
               <Menu size={16} />
             </button>
             <div style={{ fontSize: 14, fontWeight: 600 }}>
@@ -648,6 +659,7 @@ export function App() {
               {user.full_name || user.username} ({user.role})
             </span>
             <button
+              type="button"
               className="btn-secondary"
               onClick={() => { setLoginErr(''); setAuthInfoMsg(''); setChangePwdModalOpen(true); }}
               title="Change Password"
@@ -655,14 +667,15 @@ export function App() {
               <KeyRound size={15} />
             </button>
             <button
+              type="button"
               className="btn-secondary"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               title="Toggle Light / Dark theme"
             >
               {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             </button>
-            <button className="btn-secondary" onClick={handleLogout}>
-              Sign Out
+            <button type="button" className="btn-secondary" disabled={loggingOut} onClick={handleLogout}>
+              {loggingOut ? 'Signing Out...' : 'Sign Out'}
             </button>
           </div>
         </header>
@@ -672,10 +685,10 @@ export function App() {
             <div className="banner-warn" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span>{liveBanner}</span>
               <div className="controls">
-                <button className="btn-secondary" onClick={() => { setSection('alerts'); setLiveBanner(''); setLiveCount(0); }}>
+                <button type="button" className="btn-secondary" onClick={() => { setSection('alerts'); setLiveBanner(''); setLiveCount(0); }}>
                   Open Alerts
                 </button>
-                <button className="btn-secondary" onClick={() => setLiveBanner('')}>Dismiss</button>
+                <button type="button" className="btn-secondary" onClick={() => setLiveBanner('')}>Dismiss</button>
               </div>
             </div>
           )}
@@ -684,7 +697,7 @@ export function App() {
             <div className="panel" style={{ marginBottom: 16 }}>
               <div className="panel-header">
                 <h4 className="panel-title">Change Your Password</h4>
-                <button className="btn-secondary" onClick={() => setChangePwdModalOpen(false)}>Close</button>
+                <button type="button" className="btn-secondary" onClick={() => setChangePwdModalOpen(false)}>Close</button>
               </div>
               {loginErr && <div className="banner-warn">{loginErr}</div>}
               {authInfoMsg && <div className="banner-warn">{authInfoMsg}</div>}
@@ -717,6 +730,7 @@ export function App() {
                 Your assigned role (<strong>{user.role}</strong>) does not have the required permission (<code>{currentNavItem?.requiredPermission}</code>) to view this module.
               </p>
               <button
+                type="button"
                 className="btn"
                 style={{ marginTop: 10 }}
                 onClick={() => setSection(visibleNav[0]?.id || 'overview')}
