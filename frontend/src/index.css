@@ -67,6 +67,7 @@ body {
   flex-direction: column;
   padding: 16px 12px;
   flex-shrink: 0;
+  transition: margin-left 0.2s ease, transform 0.2s ease, visibility 0.2s ease;
 }
 
 .brand {
@@ -346,7 +347,15 @@ tr:hover td { background: var(--bg-subtle); }
 .bar-fill { height: 100%; border-radius: 999px; }
 .bar-val { width: 54px; text-align: right; font-weight: 600; }
 
-.mobile-menu-btn { display: none; }
+.sidebar-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
 
 .login-wrapper {
   min-height: 100vh;
@@ -379,9 +388,17 @@ code {
   font-size: 12px;
 }
 
+@media (min-width: 961px) {
+  .sidebar.collapsed {
+    margin-left: -256px;
+    border-right-color: transparent;
+    pointer-events: none;
+    visibility: hidden;
+  }
+}
+
 @media (max-width: 960px) {
   .grid-two { grid-template-columns: 1fr; }
-  .mobile-menu-btn { display: inline-flex; }
   .sidebar {
     position: fixed;
     top: 0;
@@ -392,5 +409,12 @@ code {
     transition: transform 0.2s ease;
   }
   .sidebar.open { transform: translateX(0); }
+  .sidebar-backdrop.open {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 35;
+    background: rgba(2, 6, 23, 0.55);
+  }
   .content { padding: 14px; }
 }

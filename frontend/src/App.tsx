@@ -74,6 +74,23 @@ export function App() {
     return (localStorage.getItem('cvewatch_theme') as 'dark' | 'light') || 'dark';
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+
+  const closeSidebar = () => {
+    if (window.innerWidth <= 960) {
+      setSidebarOpen(false);
+    } else {
+      setDesktopSidebarOpen(false);
+    }
+  };
+
+  const toggleSidebar = () => {
+    if (window.innerWidth <= 960) {
+      setSidebarOpen((prev) => !prev);
+    } else {
+      setDesktopSidebarOpen((prev) => !prev);
+    }
+  };
 
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -605,14 +622,24 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
+      <div
+        className={`sidebar-backdrop ${sidebarOpen ? 'open' : ''}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+      <aside className={`sidebar ${sidebarOpen ? 'open' : ''} ${desktopSidebarOpen ? '' : 'collapsed'}`}>
         <div className="brand">
           <ShieldAlert size={24} color="#38bdf8" />
           <div style={{ flex: 1 }}>
             <h1>TechStack CVE Watch</h1>
             <span>Enterprise SecOps</span>
           </div>
-          <button type="button" className="btn-secondary mobile-menu-btn" aria-label="Close navigation menu" onClick={() => setSidebarOpen(false)}>
+          <button
+            type="button"
+            className="btn-secondary sidebar-toggle-btn"
+            aria-label="Close navigation menu"
+            title="Collapse navigation sidebar"
+            onClick={closeSidebar}
+          >
             <X size={14} />
           </button>
         </div>
@@ -639,7 +666,14 @@ export function App() {
       <div className="main-area">
         <header className="topbar">
           <div className="controls">
-            <button type="button" className="btn-secondary mobile-menu-btn" aria-label="Open navigation menu" onClick={() => setSidebarOpen(true)}>
+            <button
+              type="button"
+              className="btn-secondary sidebar-toggle-btn"
+              aria-label="Toggle navigation menu"
+              aria-expanded={desktopSidebarOpen || sidebarOpen}
+              title="Toggle navigation sidebar"
+              onClick={toggleSidebar}
+            >
               <Menu size={16} />
             </button>
             <div style={{ fontSize: 14, fontWeight: 600 }}>
