@@ -1,7 +1,7 @@
 """Ubuntu Security Notices / CVE API & Debian Security Tracker Collectors."""
 
 import json
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,14 @@ from app.collectors.base import (
     NormalizedAffectedProduct,
     NormalizedCVE,
     parse_iso_datetime,
+    severity_from_cvss,
+)
+from app.collectors.cvss_utils import (
+    NormalizedCVSSMetric,
+    build_cvss_details_map,
+    parse_cvss_score,
+    select_display_cvss,
+    validate_cvss_vector,
 )
 from app.core.config import get_settings
 from app.models.cve import VulnerabilitySource
@@ -138,6 +146,64 @@ class UbuntuSecurityCollector(BaseCollector):
                             )
                         )
 
+                pub_dt = parse_iso_datetime(item.get("published"))
+                upd_dt = parse_iso_datetime(item.get("updated_at"))
+                ubu_sev = sev_map.get(prio, "UNKNOWN")
+                ubu_metrics: List[NormalizedCVSSMetric] = []
+                seen_ubu_vers: set[str] = set()
+                raw_impact = item.get("impact")
+                impact: Dict[str, Any] = raw_impact if isinstance(raw_impact, dict) else {}
+                for metric_key, sub_key, default_ver in (
+                    ("baseMetricV4", "cvssV4", "4.0"),
+                    ("baseMetricV3", "cvssV3", "3.1"),
+                    ("baseMetricV2", "cvssV2", "2.0"),
+                ):
+                    raw_bm = impact.get(metric_key)
+                    bm: Dict[str, Any] = raw_bm if isinstance(raw_bm, dict) else {}
+                    raw_cobj = bm.get(sub_key)
+                    cobj: Dict[str, Any] = raw_cobj if isinstance(raw_cobj, dict) else {}
+                    if not cobj:
+                        continue
+                    sc = parse_cvss_score(cobj.get("baseScore"))
+                    vec, det_ver = validate_cvss_vector(cobj.get("vectorString"), expected_version=None if default_ver == "3.1" else default_ver)
+                    ver = det_ver or default_ver
+                    if (sc is None and vec is None) or ver in seen_ubu_vers:
+                        continue
+                    seen_ubu_vers.add(ver)
+                    sev_raw = str(cobj.get("baseSeverity") or severity_from_cvss(sc)).upper()
+                    ubu_metrics.append(
+                        NormalizedCVSSMetric(
+                            cvss_version=ver,
+                            source_name="UBUNTU_USN",
+                            metric_type="Vendor",
+                            base_score=sc,
+                            severity=sev_raw if sev_raw != "NONE" or sc == 0.0 else severity_from_cvss(sc),
+                            vector_string=vec,
+                            published_at=pub_dt,
+                            source_updated_at=upd_dt,
+                        )
+                    )
+
+                for raw_field, ver_label in (("cvss4", "4.0"), ("cvss3", "3.1")):
+                    sc = parse_cvss_score(item.get(raw_field))
+                    if sc is not None and not any(m.cvss_version.startswith(ver_label[0]) for m in ubu_metrics):
+                        seen_ubu_vers.add(ver_label)
+                        ubu_metrics.append(
+                            NormalizedCVSSMetric(
+                                cvss_version=ver_label,
+                                source_name="UBUNTU_USN",
+                                metric_type="Vendor",
+                                base_score=sc,
+                                severity=severity_from_cvss(sc),
+                                vector_string=None,
+                                published_at=pub_dt,
+                                source_updated_at=upd_dt,
+                            )
+                        )
+
+                best_ubu = select_display_cvss(ubu_metrics)
+                ubu_details = build_cvss_details_map(ubu_metrics)
+
                 page_cves.append(
                     NormalizedCVE(
                         cve_id=cve_id,
@@ -145,11 +211,14 @@ class UbuntuSecurityCollector(BaseCollector):
                         description=desc,
                         primary_source_name="UBUNTU_USN",
                         source_record_id=cve_id,
-                        cvss_score=item.get("cvss3"),
-                        cvss_version="3.1" if item.get("cvss3") else None,
-                        severity=sev_map.get(prio, "UNKNOWN"),
-                        published_at=parse_iso_datetime(item.get("published")),
-                        last_modified_at=parse_iso_datetime(item.get("updated_at")),
+                        cvss_score=best_ubu.base_score if best_ubu else None,
+                        cvss_version=best_ubu.cvss_version if best_ubu else None,
+                        cvss_vector=best_ubu.vector_string if best_ubu else None,
+                        cvss_details=ubu_details,
+                        cvss_metrics=ubu_metrics,
+                        severity=ubu_sev,
+                        published_at=pub_dt,
+                        last_modified_at=upd_dt,
                         references=[f"https://ubuntu.com/security/{cve_id}"],
                         affected_products=affected,
                         raw_payload=item,

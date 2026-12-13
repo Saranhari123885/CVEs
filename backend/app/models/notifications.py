@@ -64,7 +64,7 @@ class NotificationOutboxEvent(Base):
     event_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(
         String(64), nullable=False, default="ALERT_CREATED"
-    )  # ALERT_CREATED, ALERT_ESCALATED, ALERT_MANUAL_RESEND
+    )  # ALERT_CREATED, ALERT_ESCALATED, ALERT_DEESCALATED, RISK_SCORE_UPDATED, ALERT_MANUAL_RESEND
     alert_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("alerts.id", ondelete="SET NULL"), nullable=True, index=True
     )

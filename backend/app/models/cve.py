@@ -111,6 +111,9 @@ class CVE(Base):
     affected_products: Mapped[List["AffectedProduct"]] = relationship(
         back_populates="cve", cascade="all, delete-orphan"
     )
+    cvss_metrics: Mapped[List["CVECVSSMetric"]] = relationship(
+        back_populates="cve", cascade="all, delete-orphan"
+    )
 
 
 class AffectedProduct(Base):
@@ -158,6 +161,49 @@ class AffectedProduct(Base):
             "version_end_excluding",
             "fixed_version",
             name="uq_affected_product_tuple",
+        ),
+    )
+
+
+class CVECVSSMetric(Base):
+    """Normalized multi-version, multi-source CVSS score and vector storage."""
+
+    __tablename__ = "cve_cvss_metrics"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cve_pk: Mapped[int] = mapped_column(
+        ForeignKey("cves.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    cvss_version: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # 4.0, 3.1, 3.0, 2.0
+    source_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    metric_type: Mapped[str] = mapped_column(String(32), nullable=False, default="Primary")
+    base_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    severity: Mapped[str] = mapped_column(String(32), nullable=False, default="UNKNOWN")
+    vector_string: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    provenance_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="INFERRED", server_default="INFERRED", index=True
+    )  # VERIFIED, INFERRED, UNKNOWN
+    consistency_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="NOT_COMPARABLE", server_default="NOT_COMPARABLE", index=True
+    )  # CONSISTENT, CONFLICTED, NOT_COMPARABLE
+    provenance_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    source_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    cve: Mapped["CVE"] = relationship(back_populates="cvss_metrics")
+
+    __table_args__ = (
+        Index("ix_cve_cvss_cve_ver", "cve_pk", "cvss_version"),
+        UniqueConstraint(
+            "cve_pk",
+            "cvss_version",
+            "source_name",
+            "metric_type",
+            name="uq_cve_cvss_ver_src_type",
         ),
     )
 

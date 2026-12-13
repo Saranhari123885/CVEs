@@ -14,6 +14,13 @@ from app.collectors.base import (
     parse_iso_datetime,
     severity_from_cvss,
 )
+from app.collectors.cvss_utils import (
+    NormalizedCVSSMetric,
+    build_cvss_details_map,
+    parse_cvss_score,
+    select_display_cvss,
+    validate_cvss_vector,
+)
 from app.core.config import get_settings
 from app.models.cve import VulnerabilitySource
 
@@ -26,10 +33,15 @@ def _parse_cpe_parts(cpe_uri: str) -> Tuple[str, str]:
     return "UNKNOWN", "UNKNOWN"
 
 
-def _extract_cvss(metrics: dict) -> Tuple[Optional[float], Optional[str], Optional[str], str, Optional[Dict[str, Any]]]:
-    """Extract all available CVSS versions (v4.0, v3.1, v3.0, v2.0) and return primary + details map."""
-    details: Dict[str, Any] = {}
-    primary_tuple: Optional[Tuple[Optional[float], Optional[str], Optional[str], str]] = None
+def _extract_cvss(
+    metrics: dict,
+    *,
+    published_at: Optional[datetime] = None,
+    updated_at: Optional[datetime] = None,
+) -> Tuple[Optional[float], Optional[str], Optional[str], str, Optional[Dict[str, Any]], List[NormalizedCVSSMetric]]:
+    """Extract all available CVSS versions (v4.0, v3.1, v3.0, v2.0) and preserve per-version metrics."""
+    extracted: List[NormalizedCVSSMetric] = []
+    seen_keys: set[Tuple[str, str, str]] = set()
 
     for key, ver_label in (
         ("cvssMetricV40", "4.0"),
@@ -38,23 +50,42 @@ def _extract_cvss(metrics: dict) -> Tuple[Optional[float], Optional[str], Option
         ("cvssMetricV2", "2.0"),
     ):
         arr = metrics.get(key)
-        if arr and isinstance(arr, list):
-            primary = arr[0]
-            data = primary.get("cvssData", {}) or {}
-            score = data.get("baseScore")
-            sev = (data.get("baseSeverity") or primary.get("baseSeverity") or severity_from_cvss(score)).upper()
-            vec = data.get("vectorString")
-            details[ver_label] = {"score": score, "severity": sev, "vector": vec}
+        if not arr or not isinstance(arr, list):
+            continue
+        for entry in arr:
+            if not isinstance(entry, dict):
+                continue
+            data = entry.get("cvssData", {}) or {}
+            score = parse_cvss_score(data.get("baseScore"))
+            clean_vec, detected_ver = validate_cvss_vector(data.get("vectorString"), expected_version=ver_label)
+            final_ver = detected_ver or ver_label
+            if score is None and clean_vec is None:
+                continue
+            sev = str(data.get("baseSeverity") or entry.get("baseSeverity") or severity_from_cvss(score)).upper()
+            m_type = str(entry.get("type") or "Primary")
+            src_label = "NVD"
+            dedupe_k = (final_ver, src_label, m_type)
+            if dedupe_k in seen_keys:
+                continue
+            seen_keys.add(dedupe_k)
+            extracted.append(
+                NormalizedCVSSMetric(
+                    cvss_version=final_ver,
+                    source_name=src_label,
+                    metric_type=m_type,
+                    base_score=score,
+                    severity=sev,
+                    vector_string=clean_vec,
+                    published_at=published_at,
+                    source_updated_at=updated_at,
+                )
+            )
 
-    for pref in ("3.1", "4.0", "3.0", "2.0"):
-        if pref in details:
-            d = details[pref]
-            primary_tuple = (d["score"], pref, d["vector"], d["severity"])
-            break
-
-    if primary_tuple is not None:
-        return primary_tuple[0], primary_tuple[1], primary_tuple[2], primary_tuple[3], details
-    return None, None, None, "UNKNOWN", None
+    best = select_display_cvss(extracted)
+    details = build_cvss_details_map(extracted)
+    if best is not None:
+        return best.base_score, best.cvss_version, best.vector_string, best.severity, details, extracted
+    return None, None, None, "UNKNOWN", None, extracted
 
 
 def _parse_nvd_vuln(item: dict) -> Optional[NormalizedCVE]:
@@ -71,7 +102,13 @@ def _parse_nvd_vuln(item: dict) -> Optional[NormalizedCVE]:
     if not en_desc and descs:
         en_desc = descs[0].get("value", "")
 
-    score, cvss_ver, cvss_vec, sev, cvss_details = _extract_cvss(cve_obj.get("metrics", {}) or {})
+    pub_dt = parse_iso_datetime(cve_obj.get("published"))
+    mod_dt = parse_iso_datetime(cve_obj.get("lastModified"))
+    score, cvss_ver, cvss_vec, sev, cvss_details, cvss_metrics = _extract_cvss(
+        cve_obj.get("metrics", {}) or {},
+        published_at=pub_dt,
+        updated_at=mod_dt,
+    )
     weaknesses = cve_obj.get("weaknesses", []) or []
     cwe_id = None
     if weaknesses:
@@ -118,10 +155,11 @@ def _parse_nvd_vuln(item: dict) -> Optional[NormalizedCVE]:
         cvss_version=cvss_ver,
         cvss_vector=cvss_vec,
         cvss_details=cvss_details,
+        cvss_metrics=cvss_metrics,
         severity=sev,
         cwe_id=cwe_id,
-        published_at=parse_iso_datetime(cve_obj.get("published")),
-        last_modified_at=parse_iso_datetime(cve_obj.get("lastModified")),
+        published_at=pub_dt,
+        last_modified_at=mod_dt,
         references=refs,
         affected_products=affected,
         raw_payload=cve_obj,
@@ -227,7 +265,7 @@ class NVDCollector(BaseCollector):
         if settings.NVD_API_KEY:
             headers["apiKey"] = settings.NVD_API_KEY
         pace_seconds = 0.7 if settings.NVD_API_KEY else 6.2
-        page_size = 200
+        page_size = 2000
 
         # 1. Incremental sync over lastModStartDate in <= 120-day chunks (complete offset pagination)
         inc_start = (
@@ -363,5 +401,58 @@ class NVDCollector(BaseCollector):
             backfill_processed=bf_processed,
             backfill_total=bf_total,
         )
+
+    def collect_cve_ids(
+        self,
+        db: Session,
+        cve_ids: List[str],
+    ) -> Dict[str, Any]:
+        """Targeted, rate-limit-compliant NVD API 2.0 recovery for specific CVE IDs."""
+        from app.collectors.base import upsert_normalized_cve_with_outcome
+
+        settings = get_settings()
+        headers = {}
+        if settings.NVD_API_KEY:
+            headers["apiKey"] = settings.NVD_API_KEY
+        pace_seconds = 0.7 if settings.NVD_API_KEY else 6.2
+
+        summary: Dict[str, Any] = {
+            "requested": len(cve_ids),
+            "found": 0,
+            "not_found": [],
+            "errors": {},
+            "inserted": 0,
+            "updated": 0,
+            "deduped": 0,
+        }
+        for idx, cid in enumerate(cve_ids):
+            if idx > 0:
+                self._sleep(pace_seconds)
+            resp, err = self.request_with_retry(
+                "GET",
+                self.base_url,
+                params={"cveId": cid},
+                headers=headers,
+            )
+            if err or resp is None:
+                summary["errors"][cid] = err or "Request failed"
+                continue
+            data, jerr = self.parse_json_safe(resp)
+            if jerr or not isinstance(data, dict):
+                summary["errors"][cid] = jerr or "Malformed NVD JSON"
+                continue
+            vulns = data.get("vulnerabilities") or []
+            if not vulns:
+                summary["not_found"].append(cid)
+                continue
+            parsed = _parse_nvd_vuln(vulns[0])
+            if parsed is None:
+                summary["not_found"].append(cid)
+                continue
+            summary["found"] += 1
+            _cve, outcome = upsert_normalized_cve_with_outcome(db, parsed)
+            summary[outcome.lower()] += 1
+        db.flush()
+        return summary
 
 

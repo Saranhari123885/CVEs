@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, downloadCsv } from '../api/client';
+import {
+  consistencyBadgeClass,
+  consistencyLabel,
+  provenanceBadgeClass,
+  provenanceLabel,
+  summarizeConflictingMetrics,
+} from '../utils/cvssProvenance';
 
 interface Props {
   mode: 'cves' | 'findings';
@@ -279,22 +286,55 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                 </tr>
               </thead>
               <tbody>
-                {items.map((c) => (
-                  <tr key={c.cve_id}>
-                    <td><strong>{c.cve_id}</strong></td>
-                    <td>
-                      <span className={`badge badge-${(c.severity || 'unknown').toLowerCase()}`}>
-                        {c.severity || 'UNKNOWN'} {c.cvss_score != null ? `(${c.cvss_score})` : ''}
-                      </span>
-                    </td>
-                    <td>{c.is_kev ? <span className="badge badge-critical">KEV</span> : 'No'}</td>
-                    <td>{c.epss_score != null ? c.epss_score.toFixed(3) : 'UNKNOWN'}</td>
-                    <td>{c.primary_source_name}</td>
-                    <td style={{ fontSize: 12 }}>{c.published_at ? new Date(c.published_at).toLocaleDateString() : '—'}</td>
-                    <td style={{ maxWidth: 380 }}>{c.title}</td>
-                    <td><button type="button" className="btn-secondary" onClick={() => openCveDetail(c.cve_id)}>Detail</button></td>
-                  </tr>
-                ))}
+                {items.map((c) => {
+                  const altCvss = Object.entries(c.cvss_details || {})
+                    .filter(([v, info]: [string, any]) => v !== c.cvss_version && info?.score != null);
+                  return (
+                    <tr key={c.cve_id}>
+                      <td><strong>{c.cve_id}</strong></td>
+                      <td>
+                        <span className={`badge badge-${(c.severity || 'unknown').toLowerCase()}`}>
+                          {c.severity || 'UNKNOWN'}{' '}
+                          {c.cvss_score != null ? `(${c.cvss_score}${c.cvss_version ? ` v${c.cvss_version}` : ''})` : ''}
+                        </span>
+                        {c.cvss_provenance?.overall_status && (
+                          <span
+                            className={`badge ${provenanceBadgeClass(c.cvss_provenance.overall_status)}`}
+                            style={{ marginLeft: 4, fontSize: 10 }}
+                            title={
+                              c.cvss_provenance.has_conflict
+                                ? summarizeConflictingMetrics(c.cvss_metrics)
+                                : provenanceLabel(c.cvss_provenance.overall_status)
+                            }
+                          >
+                            {c.cvss_provenance.overall_status}
+                          </span>
+                        )}
+                        {c.cvss_provenance?.has_conflict && (
+                          <span className="badge badge-critical" style={{ marginLeft: 4, fontSize: 10 }}>
+                            CONFLICTED
+                          </span>
+                        )}
+                        {c.cvss_provenance?.has_conflict && (
+                          <div style={{ fontSize: 10, color: '#f97316', marginTop: 2 }}>
+                            Conflict: {summarizeConflictingMetrics(c.cvss_metrics)}
+                          </div>
+                        )}
+                        {altCvss.length > 0 && (
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 3 }}>
+                            {altCvss.map(([v, info]: [string, any]) => `v${v}: ${info.score} ${info.severity || ''}`).join(' | ')}
+                          </div>
+                        )}
+                      </td>
+                      <td>{c.is_kev ? <span className="badge badge-critical">KEV</span> : 'No'}</td>
+                      <td>{c.epss_score != null ? c.epss_score.toFixed(3) : 'UNKNOWN'}</td>
+                      <td>{c.primary_source_name}</td>
+                      <td style={{ fontSize: 12 }}>{c.published_at ? new Date(c.published_at).toLocaleDateString() : '—'}</td>
+                      <td style={{ maxWidth: 380 }}>{c.title}</td>
+                      <td><button type="button" className="btn-secondary" onClick={() => openCveDetail(c.cve_id)}>Detail</button></td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -314,28 +354,63 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                 </tr>
               </thead>
               <tbody>
-                {items.map((m) => (
-                  <tr key={m.match_id}>
-                    <td>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>FND-{m.match_id}</div>
-                      <span className={`badge badge-${m.priority_level.toLowerCase()}`}>
-                        {m.priority_level} ({m.risk_score})
-                      </span>
-                    </td>
-                    <td><strong>{m.cve_id}</strong></td>
-                    <td>{m.technology_name}</td>
-                    <td>
-                      <code>{m.installed_version || 'UNKNOWN'}</code>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.version_status}</div>
-                    </td>
-                    <td><span className="badge badge-info">{m.match_classification}</span></td>
-                    <td>{m.cvss_score ?? 'N/A'} {m.is_kev && <span className="badge badge-critical">KEV</span>}</td>
-                    <td style={{ fontSize: 12 }}>{m.detected_at ? new Date(m.detected_at).toLocaleDateString() : '—'}</td>
-                    <td>
-                      <button type="button" className="btn-secondary" onClick={() => setSelectedEvidence(m)}>Inspect</button>
-                    </td>
-                  </tr>
-                ))}
+                {items.map((m) => {
+                  const altCvss = Object.entries(m.cvss_details || {})
+                    .filter(([v, info]: [string, any]) => v !== m.cvss_version && info?.score != null);
+                  return (
+                    <tr key={m.match_id}>
+                      <td>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>FND-{m.match_id}</div>
+                        <span className={`badge badge-${m.priority_level.toLowerCase()}`}>
+                          {m.priority_level} ({m.risk_score})
+                        </span>
+                      </td>
+                      <td><strong>{m.cve_id}</strong></td>
+                      <td>{m.technology_name}</td>
+                      <td>
+                        <code>{m.installed_version || 'UNKNOWN'}</code>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.version_status}</div>
+                      </td>
+                      <td><span className="badge badge-info">{m.match_classification}</span></td>
+                      <td>
+                        <div>
+                          {m.cvss_score != null
+                            ? `${m.cvss_score}${m.cvss_version ? ` (v${m.cvss_version})` : ''}`
+                            : 'N/A'}{' '}
+                          {m.is_kev && <span className="badge badge-critical">KEV</span>}
+                          {m.cvss_provenance?.overall_status && (
+                            <span
+                              className={`badge ${provenanceBadgeClass(m.cvss_provenance.overall_status)}`}
+                              style={{ marginLeft: 4, fontSize: 10 }}
+                              title={provenanceLabel(m.cvss_provenance.overall_status)}
+                            >
+                              {m.cvss_provenance.overall_status}
+                            </span>
+                          )}
+                          {m.cvss_provenance?.has_conflict && (
+                            <span className="badge badge-critical" style={{ marginLeft: 4, fontSize: 10 }}>
+                              CONFLICTED
+                            </span>
+                          )}
+                        </div>
+                        {m.cvss_provenance?.has_conflict && (
+                          <div style={{ fontSize: 10, color: '#f97316' }}>
+                            Conflict: {summarizeConflictingMetrics(m.cvss_metrics)}
+                          </div>
+                        )}
+                        {altCvss.length > 0 && (
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                            {altCvss.map(([v, info]: [string, any]) => `v${v}: ${info.score}`).join(' | ')}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ fontSize: 12 }}>{m.detected_at ? new Date(m.detected_at).toLocaleDateString() : '—'}</td>
+                      <td>
+                        <button type="button" className="btn-secondary" onClick={() => setSelectedEvidence(m)}>Inspect</button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -358,7 +433,79 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
           </div>
           <p style={{ fontSize: 13 }}>{cveDetail.description || cveDetail.title}</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-            <div><strong>Status:</strong> {cveDetail.record_status || 'ACTIVE'} | <strong>Severity:</strong> {cveDetail.severity} | <strong>CVSS:</strong> {cveDetail.cvss_score ?? 'N/A'} ({cveDetail.cvss_vector || 'N/A'})</div>
+            <div>
+              <strong>Status:</strong> {cveDetail.record_status || 'ACTIVE'} | <strong>Severity:</strong> {cveDetail.severity} |{' '}
+              <strong>Primary CVSS:</strong>{' '}
+              {cveDetail.cvss_score != null
+                ? `${cveDetail.cvss_score}${cveDetail.cvss_version ? ` (v${cveDetail.cvss_version})` : ''}`
+                : 'N/A'}{' '}
+              ({cveDetail.cvss_vector || 'N/A'}){' '}
+              {cveDetail.cvss_provenance?.overall_status && (
+                <span className={`badge ${provenanceBadgeClass(cveDetail.cvss_provenance.overall_status)}`}>
+                  {provenanceLabel(cveDetail.cvss_provenance.overall_status)}
+                </span>
+              )}
+            </div>
+            {cveDetail.cvss_provenance?.has_conflict && (
+              <div className="banner-warn" style={{ margin: '4px 0', fontSize: 12 }}>
+                Source CVSS Disagreement: {summarizeConflictingMetrics(cveDetail.cvss_metrics)}
+              </div>
+            )}
+            {cveDetail.cvss_metrics?.length > 0 && (
+              <div style={{ marginTop: 4, marginBottom: 4 }}>
+                <strong>Multi-Version CVSS Scores</strong>{' '}
+                {cveDetail.cvss_display_policy && (
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>({cveDetail.cvss_display_policy})</span>
+                )}
+                <div className="table-wrap" style={{ marginTop: 4 }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Version</th>
+                        <th>Score</th>
+                        <th>Severity</th>
+                        <th>Source</th>
+                        <th>Provenance</th>
+                        <th>Vector</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cveDetail.cvss_metrics.map((cm: any, idx: number) => (
+                        <tr key={idx}>
+                          <td>
+                            <strong>v{cm.cvss_version}</strong>
+                            {cm.is_primary_display && ' ★'}
+                          </td>
+                          <td>{cm.score ?? '—'}</td>
+                          <td>{cm.severity}</td>
+                          <td>{cm.source} ({cm.metric_type})</td>
+                          <td>
+                            <span
+                              className={`badge ${provenanceBadgeClass(cm.provenance_status)}`}
+                              title={cm.provenance_reason || ''}
+                            >
+                              {provenanceLabel(cm.provenance_status)}
+                            </span>
+                            {cm.consistency_status && cm.consistency_status !== 'NOT_COMPARABLE' && (
+                              <span
+                                className={`badge ${consistencyBadgeClass(cm.consistency_status)}`}
+                                style={{ marginLeft: 4 }}
+                              >
+                                {consistencyLabel(cm.consistency_status)}
+                              </span>
+                            )}
+                            {cm.provenance_reason && (
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{cm.provenance_reason}</div>
+                            )}
+                          </td>
+                          <td style={{ fontSize: 11 }}><code>{cm.vector || 'N/A'}</code></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
             <div><strong>CWE:</strong> {cveDetail.cwe_id || 'N/A'} | <strong>EPSS:</strong> {cveDetail.epss_score ?? 'N/A'}</div>
             <div><strong>CISA KEV:</strong> {cveDetail.is_kev ? `Yes (Added: ${cveDetail.kev_date_added || 'N/A'} | Due: ${cveDetail.kev_due_date || 'N/A'})` : 'No'}</div>
             <div><strong>Sources:</strong> {(cveDetail.source_names || [cveDetail.primary_source_name]).join(', ')}</div>
@@ -413,6 +560,31 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
           <p style={{ fontSize: 13 }}><strong>Package:</strong> {selectedEvidence.technology_name} (<code>{selectedEvidence.installed_version || 'UNKNOWN'}</code>)</p>
           <p style={{ fontSize: 13 }}><strong>Match Rationale:</strong> {selectedEvidence.rationale}</p>
           <p style={{ fontSize: 13 }}><strong>Risk Rationale:</strong> {selectedEvidence.risk_rationale}</p>
+          {selectedEvidence.cvss_provenance?.overall_status && (
+            <p style={{ fontSize: 12 }}>
+              <strong>CVSS Provenance:</strong>{' '}
+              <span className={`badge ${provenanceBadgeClass(selectedEvidence.cvss_provenance.overall_status)}`}>
+                {provenanceLabel(selectedEvidence.cvss_provenance.overall_status)}
+              </span>
+              {selectedEvidence.cvss_provenance.has_conflict && (
+                <span style={{ marginLeft: 8, color: '#f97316' }}>
+                  {summarizeConflictingMetrics(selectedEvidence.cvss_metrics)}
+                </span>
+              )}
+            </p>
+          )}
+          {selectedEvidence.cvss_metrics?.length > 0 && (
+            <ul style={{ fontSize: 11, paddingLeft: 18, marginBottom: 8 }}>
+              {selectedEvidence.cvss_metrics.map((cm: any, idx: number) => (
+                <li key={idx}>
+                  v{cm.cvss_version}: {cm.score ?? 'N/A'} ({cm.severity}) · {cm.source} ·{' '}
+                  <strong>{provenanceLabel(cm.provenance_status)}</strong>
+                  {cm.consistency_status && cm.consistency_status !== 'NOT_COMPARABLE' ? ` (${consistencyLabel(cm.consistency_status)})` : ''}
+                  {cm.provenance_reason ? ` — ${cm.provenance_reason}` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
           <p style={{ fontSize: 12, color: '#22c55e' }}>
             <strong>Evidence Available:</strong> {(selectedEvidence.evidence?.evidence_available || []).join(', ') || 'None'}
           </p>

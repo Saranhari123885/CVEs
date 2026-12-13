@@ -13,8 +13,26 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.collectors.cvss_utils import (
+    CONSISTENCY_NOT_COMPARABLE,
+    NON_CVSS_SOURCES,
+    PROVENANCE_CONFLICTED,
+    PROVENANCE_INFERRED,
+    PROVENANCE_STATUSES,
+    PROVENANCE_VERIFIED,
+    VECTOR_ONLY_SOURCES,
+    NormalizedCVSSMetric,
+    build_cvss_details_map,
+    metric_from_orm,
+    normalize_cvss_version,
+    parse_cvss_score,
+    reconcile_cvss_provenance,
+    select_display_cvss,
+    severity_from_cvss,
+    validate_cvss_vector,
+)
 from app.core.config import get_settings
-from app.models.cve import AffectedProduct, CVE, VulnerabilitySource
+from app.models.cve import AffectedProduct, CVE, CVECVSSMetric, VulnerabilitySource
 
 
 logger = logging.getLogger(__name__)
@@ -53,6 +71,7 @@ class NormalizedCVE:
     cvss_version: Optional[str] = None
     cvss_vector: Optional[str] = None
     cvss_details: Optional[dict] = None
+    cvss_metrics: List[NormalizedCVSSMetric] = field(default_factory=list)
     severity: str = "UNKNOWN"
     cwe_id: Optional[str] = None
     is_kev: bool = False
@@ -99,20 +118,6 @@ def parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
         return dt
     except ValueError:
         return None
-
-
-def severity_from_cvss(score: Optional[float]) -> str:
-    if score is None:
-        return "UNKNOWN"
-    if score >= 9.0:
-        return "CRITICAL"
-    if score >= 7.0:
-        return "HIGH"
-    if score >= 4.0:
-        return "MEDIUM"
-    if score > 0.0:
-        return "LOW"
-    return "NONE"
 
 
 def _parse_retry_after(raw_val: Optional[str]) -> int:
@@ -242,6 +247,197 @@ def _normalize_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+def _collect_incoming_cvss_metrics(item: NormalizedCVE) -> List[NormalizedCVSSMetric]:
+    """Gather validated CVSS metrics with strict source provenance guards."""
+    merged: dict[Tuple[str, str, str], NormalizedCVSSMetric] = {}
+    for m in item.cvss_metrics or []:
+        src = (m.source_name or item.primary_source_name or "").upper()
+        if src in NON_CVSS_SOURCES:
+            continue
+        ver = normalize_cvss_version(m.cvss_version)
+        clean_vec, det_ver = validate_cvss_vector(m.vector_string)
+        final_ver = det_ver or ver
+        sc = None if src in VECTOR_ONLY_SOURCES else parse_cvss_score(m.base_score)
+        if clean_vec is None and (sc is None or sc == 0.0):
+            continue
+        if not final_ver:
+            continue
+        sev = (m.severity or severity_from_cvss(sc)).upper()
+        if sev == "UNKNOWN" and sc is not None:
+            sev = severity_from_cvss(sc)
+        prov = str(getattr(m, "provenance_status", None) or PROVENANCE_VERIFIED).upper()
+        if prov not in PROVENANCE_STATUSES:
+            prov = PROVENANCE_VERIFIED
+        reason = getattr(m, "provenance_reason", None) or f"Direct {src} collector payload"
+        key = (final_ver, src, m.metric_type or "Primary")
+        merged[key] = NormalizedCVSSMetric(
+            cvss_version=final_ver,
+            source_name=src,
+            metric_type=key[2],
+            base_score=sc,
+            severity=sev,
+            vector_string=clean_vec,
+            published_at=m.published_at or item.published_at,
+            source_updated_at=m.source_updated_at or item.last_modified_at,
+            provenance_status=prov,
+            provenance_reason=reason[:255],
+        )
+
+    if not merged and isinstance(item.cvss_details, dict):
+        for ver_key, entry in item.cvss_details.items():
+            if not isinstance(entry, dict):
+                continue
+            src = str(entry.get("source") or item.primary_source_name or "").upper()
+            if src in NON_CVSS_SOURCES:
+                continue
+            ver = normalize_cvss_version(ver_key)
+            clean_vec, det_ver = validate_cvss_vector(entry.get("vector"))
+            final_ver = det_ver or ver
+            sc = None if src in VECTOR_ONLY_SOURCES else parse_cvss_score(entry.get("score"))
+            if clean_vec is None and (sc is None or sc == 0.0):
+                continue
+            if not final_ver:
+                continue
+            mtype = str(entry.get("metric_type") or "Primary")
+            sev = str(entry.get("severity") or severity_from_cvss(sc)).upper()
+            merged[(final_ver, src, mtype)] = NormalizedCVSSMetric(
+                cvss_version=final_ver,
+                source_name=src,
+                metric_type=mtype,
+                base_score=sc,
+                severity=sev,
+                vector_string=clean_vec,
+                published_at=item.published_at,
+                source_updated_at=item.last_modified_at,
+                provenance_status=PROVENANCE_INFERRED,
+                provenance_reason=f"Derived from {src} cvss_details without individual CVSS metric list"[:255],
+            )
+
+    prim_src = (item.primary_source_name or "").upper()
+    sc_scalar = None if prim_src in VECTOR_ONLY_SOURCES else parse_cvss_score(item.cvss_score)
+    vec_scalar, det_scalar = validate_cvss_vector(item.cvss_vector)
+    ver_scalar = det_scalar or normalize_cvss_version(item.cvss_version) or ("3.1" if sc_scalar is not None else None)
+    if prim_src not in NON_CVSS_SOURCES and ver_scalar and (vec_scalar is not None or (sc_scalar is not None and sc_scalar > 0.0)):
+        has_ver = any(k[0] == ver_scalar for k in merged)
+        if not has_ver:
+            mtype_s = "Vendor" if prim_src in ("REDHAT_RHSA", "UBUNTU_USN", "MSRC") else "Primary"
+            sev_s = item.severity.upper() if item.severity and item.severity != "UNKNOWN" else severity_from_cvss(sc_scalar)
+            merged[(ver_scalar, prim_src, mtype_s)] = NormalizedCVSSMetric(
+                cvss_version=ver_scalar,
+                source_name=prim_src,
+                metric_type=mtype_s,
+                base_score=sc_scalar,
+                severity=sev_s,
+                vector_string=vec_scalar,
+                published_at=item.published_at,
+                source_updated_at=item.last_modified_at,
+                provenance_status=PROVENANCE_VERIFIED if item.raw_payload else PROVENANCE_INFERRED,
+                provenance_reason=(
+                    f"Direct {prim_src} scalar CVSS with raw payload"
+                    if item.raw_payload
+                    else f"Scalar fallback from {prim_src} without cvss_metrics list"
+                )[:255],
+            )
+
+    return reconcile_cvss_provenance(list(merged.values()))
+
+
+def _sync_cve_cvss_metrics(db: Session, cve: CVE, incoming: List[NormalizedCVSSMetric]) -> Tuple[bool, Optional[NormalizedCVSSMetric]]:
+    """Upsert source+version metrics into cve_cvss_metrics and sync CVE display, provenance, & summary fields."""
+    existing_rows = list(cve.cvss_metrics or [])
+    by_key = {(r.cvss_version, r.source_name, r.metric_type): r for r in existing_rows}
+    changed = False
+
+    for m in incoming:
+        key = (m.cvss_version, m.source_name, m.metric_type)
+        row = by_key.get(key)
+        if row is None:
+            row = CVECVSSMetric(
+                cve_pk=cve.id,
+                cvss_version=m.cvss_version,
+                source_name=m.source_name,
+                metric_type=m.metric_type,
+                base_score=m.base_score,
+                severity=m.severity,
+                vector_string=m.vector_string,
+                provenance_status=m.provenance_status,
+                consistency_status=getattr(m, "consistency_status", CONSISTENCY_NOT_COMPARABLE) or CONSISTENCY_NOT_COMPARABLE,
+                provenance_reason=m.provenance_reason,
+                published_at=m.published_at,
+                source_updated_at=m.source_updated_at,
+            )
+            cve.cvss_metrics.append(row)
+            existing_rows.append(row)
+            by_key[key] = row
+            changed = True
+        else:
+            if m.base_score is not None and row.base_score != m.base_score:
+                row.base_score = m.base_score
+                changed = True
+            if m.severity and m.severity != "UNKNOWN" and row.severity != m.severity:
+                row.severity = m.severity
+                changed = True
+            if m.vector_string and row.vector_string != m.vector_string:
+                row.vector_string = m.vector_string
+                changed = True
+            # Upgrade INFERRED/UNKNOWN -> VERIFIED when authentic upstream metric arrives; never downgrade VERIFIED -> INFERRED
+            if m.provenance_status == PROVENANCE_VERIFIED and row.provenance_status != PROVENANCE_VERIFIED:
+                row.provenance_status = PROVENANCE_VERIFIED
+                row.provenance_reason = m.provenance_reason
+                changed = True
+            elif not row.provenance_reason and m.provenance_reason:
+                row.provenance_reason = m.provenance_reason
+                changed = True
+            if m.published_at and row.published_at is None:
+                row.published_at = m.published_at
+                changed = True
+            if m.source_updated_at:
+                new_upd = _normalize_utc(m.source_updated_at)
+                old_upd = _normalize_utc(row.source_updated_at)
+                if new_upd is not None and (old_upd is None or new_upd > old_upd):
+                    row.source_updated_at = new_upd
+                    changed = True
+
+    all_metrics = reconcile_cvss_provenance([metric_from_orm(r) for r in existing_rows])
+    for row, norm_m in zip(existing_rows, all_metrics):
+        if row.provenance_status != norm_m.provenance_status:
+            row.provenance_status = norm_m.provenance_status
+            changed = True
+        if row.consistency_status != norm_m.consistency_status:
+            row.consistency_status = norm_m.consistency_status
+            changed = True
+        if not row.provenance_reason and norm_m.provenance_reason:
+            row.provenance_reason = norm_m.provenance_reason
+            changed = True
+
+    selected = select_display_cvss(all_metrics)
+    details_map = build_cvss_details_map(all_metrics)
+    if details_map is not None and details_map != (cve.cvss_details_json or None):
+        cve.cvss_details_json = details_map
+        changed = True
+
+    if selected is not None:
+        new_score = selected.base_score if selected.base_score is not None else cve.cvss_score
+        new_ver = selected.cvss_version or cve.cvss_version
+        new_vec = selected.vector_string or cve.cvss_vector
+        new_sev = (
+            selected.severity
+            if selected.severity != "UNKNOWN"
+            else (severity_from_cvss(new_score) if new_score is not None else cve.severity)
+        )
+        if cve.cvss_score != new_score or cve.cvss_version != new_ver or cve.cvss_vector != new_vec or (
+            new_sev != "UNKNOWN" and cve.severity != new_sev
+        ):
+            cve.cvss_score = new_score
+            cve.cvss_version = new_ver
+            cve.cvss_vector = new_vec
+            if new_sev and new_sev != "UNKNOWN":
+                cve.severity = new_sev
+            changed = True
+
+    return changed, selected
+
+
 def upsert_normalized_cve_with_outcome(db: Session, item: NormalizedCVE) -> Tuple[CVE, str]:
     """Insert or update a CVE, merge multi-source provenance/aliases, and return (CVE, INSERTED|UPDATED|DEDUPED)."""
     now_utc = datetime.now(timezone.utc)
@@ -260,17 +456,28 @@ def upsert_normalized_cve_with_outcome(db: Session, item: NormalizedCVE) -> Tupl
             ]
         )
     )[:30]
+    incoming_metrics = _collect_incoming_cvss_metrics(item)
+    display_metric = select_display_cvss(incoming_metrics)
+    initial_vec, _ = validate_cvss_vector(item.cvss_vector)
 
     if cve is None:
+        init_score = display_metric.base_score if display_metric and display_metric.base_score is not None else parse_cvss_score(item.cvss_score)
+        init_ver = display_metric.cvss_version if display_metric else normalize_cvss_version(item.cvss_version)
+        init_vec = (display_metric.vector_string if display_metric and display_metric.vector_string else initial_vec)
+        init_sev = (
+            display_metric.severity
+            if display_metric and display_metric.severity != "UNKNOWN"
+            else (item.severity if item.severity != "UNKNOWN" else severity_from_cvss(init_score))
+        )
         cve = CVE(
             cve_id=item.cve_id,
             title=item.title[:512],
             description=item.description,
-            cvss_score=item.cvss_score,
-            cvss_version=item.cvss_version,
-            cvss_vector=item.cvss_vector,
-            cvss_details_json=item.cvss_details,
-            severity=item.severity if item.severity != "UNKNOWN" else severity_from_cvss(item.cvss_score),
+            cvss_score=init_score,
+            cvss_version=init_ver,
+            cvss_vector=init_vec,
+            cvss_details_json=build_cvss_details_map(incoming_metrics) or item.cvss_details,
+            severity=init_sev,
             cwe_id=item.cwe_id,
             is_kev=item.is_kev,
             kev_date_added=item.kev_date_added,
@@ -292,6 +499,7 @@ def upsert_normalized_cve_with_outcome(db: Session, item: NormalizedCVE) -> Tupl
         )
         db.add(cve)
         db.flush()
+        _sync_cve_cvss_metrics(db, cve, incoming_metrics)
         outcome = "INSERTED"
     else:
         changed = False
@@ -320,27 +528,31 @@ def upsert_normalized_cve_with_outcome(db: Session, item: NormalizedCVE) -> Tupl
             cve.advisory_ids_json = combined_aliases
             changed = True
 
-        if item.cvss_details:
-            merged_cvss = dict(cve.cvss_details_json or {})
-            if merged_cvss != {**merged_cvss, **item.cvss_details}:
-                merged_cvss.update(item.cvss_details)
-                cve.cvss_details_json = merged_cvss
-                changed = True
-
         if item.record_status and item.record_status != "ACTIVE" and item.primary_source_name in ("NVD", cve.primary_source_name):
             if cve.record_status != item.record_status:
                 cve.record_status = item.record_status
                 changed = True
 
-        # Merge richer metadata without wiping existing KEV or CVSS facts
-        if item.cvss_score is not None and (cve.cvss_score is None or item.primary_source_name == "NVD"):
-            new_sev = item.severity if item.severity != "UNKNOWN" else severity_from_cvss(item.cvss_score)
-            if cve.cvss_score != item.cvss_score or cve.cvss_version != item.cvss_version or cve.severity != new_sev:
-                cve.cvss_score = item.cvss_score
-                cve.cvss_version = item.cvss_version
-                cve.cvss_vector = item.cvss_vector
-                cve.severity = new_sev
-                changed = True
+        # Preserve all CVSS versions independently without overwriting one version with another
+        cvss_changed, _ = _sync_cve_cvss_metrics(db, cve, incoming_metrics)
+        if cvss_changed:
+            changed = True
+
+        # Persist upstream evidence payload when missing or upgrading from a non-CVSS primary feed
+        if (
+            item.raw_payload is not None
+            and cve.raw_payload != item.raw_payload
+            and (
+                cve.raw_payload is None
+                or (
+                    item.primary_source_name in ("NVD", "MSRC", "REDHAT_RHSA", "GITHUB_GHSA")
+                    and (cve.primary_source_name or "").upper() in NON_CVSS_SOURCES
+                )
+            )
+        ):
+            cve.raw_payload = item.raw_payload
+            changed = True
+
         if item.severity != "UNKNOWN" and cve.severity == "UNKNOWN":
             cve.severity = item.severity
             changed = True
@@ -400,7 +612,7 @@ def upsert_normalized_cve_with_outcome(db: Session, item: NormalizedCVE) -> Tupl
         if key in existing_keys:
             continue
         existing_keys.add(key)
-        db.add(
+        cve.affected_products.append(
             AffectedProduct(
                 cve_pk=cve.id,
                 source_name=ap_in.source_name,

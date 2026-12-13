@@ -745,6 +745,8 @@ def test_only_newly_released_cves_trigger_live_notifications(db_session):
             )
         ],
     )
+    from app.collectors.cvss_utils import NormalizedCVSSMetric
+
     undated_debian_cve = NormalizedCVE(
         cve_id="CVE-2026-99002",
         title="Undated Debian Tracker OpenSSL bug",
@@ -754,6 +756,16 @@ def test_only_newly_released_cves_trigger_live_notifications(db_session):
         published_at=None,
         last_modified_at=now_utc - timedelta(hours=1),
         primary_source_name="DEBIAN_TRACKER",
+        cvss_metrics=[
+            NormalizedCVSSMetric(
+                cvss_version="3.1",
+                source_name="NVD",
+                metric_type="Secondary",
+                base_score=9.8,
+                severity="CRITICAL",
+                provenance_status="VERIFIED",
+            )
+        ],
         affected_products=[
             NormalizedAffectedProduct(
                 source_name="DEBIAN_TRACKER",

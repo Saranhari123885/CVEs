@@ -11,8 +11,16 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import require_permission
+from app.collectors.cvss_utils import (
+    CVSS_DISPLAY_POLICY_DESCRIPTION,
+    CVSS_DISPLAY_POLICY_NAME,
+    metric_from_orm,
+    select_display_cvss,
+    serialize_cvss_metrics_list,
+    summarize_cvss_provenance,
+)
 from app.database.session import get_db
-from app.models.cve import AffectedProduct, CVE
+from app.models.cve import AffectedProduct, CVE, CVECVSSMetric
 from app.models.inventory import Technology
 from app.models.matching import RiskAssessment, TechnologyCVEMatch
 from app.models.system import User
@@ -115,15 +123,17 @@ def list_cves(
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(
-        stmt.order_by(CVE.is_kev.desc(), CVE.published_at.desc().nulls_last(), CVE.id.desc())
+        stmt.options(selectinload(CVE.cvss_metrics))
+        .order_by(CVE.is_kev.desc(), CVE.published_at.desc().nulls_last(), CVE.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
-    return {
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "items": [
+
+    items_out = []
+    for c in rows:
+        metrics_norm = [metric_from_orm(m) for m in (c.cvss_metrics or [])]
+        selected_m = select_display_cvss(metrics_norm)
+        items_out.append(
             {
                 "id": c.id,
                 "cve_id": c.cve_id,
@@ -131,7 +141,11 @@ def list_cves(
                 "description": c.description,
                 "cvss_score": c.cvss_score,
                 "cvss_version": c.cvss_version,
+                "cvss_vector": c.cvss_vector,
                 "cvss_details": c.cvss_details_json or {},
+                "cvss_metrics": serialize_cvss_metrics_list(metrics_norm, selected=selected_m),
+                "cvss_provenance": summarize_cvss_provenance(metrics_norm, selected=selected_m),
+                "cvss_display_policy": CVSS_DISPLAY_POLICY_NAME,
                 "severity": c.severity,
                 "cwe_id": c.cwe_id,
                 "epss_score": c.epss_score,
@@ -147,8 +161,13 @@ def list_cves(
                 "first_seen_at": (c.first_seen_at or c.created_at).isoformat(),
                 "last_ingested_at": (c.last_ingested_at or c.updated_at or c.created_at).isoformat(),
             }
-            for c in rows
-        ],
+        )
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "cvss_display_policy": CVSS_DISPLAY_POLICY_NAME,
+        "items": items_out,
     }
 
 
@@ -158,9 +177,15 @@ def get_cve_detail(
     current_user: User = Depends(require_permission("cve.view")),
     db: Session = Depends(get_db),
 ):
-    cve = db.scalar(select(CVE).options(selectinload(CVE.affected_products)).where(CVE.cve_id == cve_id))
+    cve = db.scalar(
+        select(CVE)
+        .options(selectinload(CVE.affected_products), selectinload(CVE.cvss_metrics))
+        .where(CVE.cve_id == cve_id)
+    )
     if not cve:
         raise HTTPException(status_code=404, detail="CVE not found.")
+    metrics_norm = [metric_from_orm(m) for m in (cve.cvss_metrics or [])]
+    selected_m = select_display_cvss(metrics_norm)
     return {
         "cve_id": cve.cve_id,
         "title": cve.title,
@@ -169,6 +194,10 @@ def get_cve_detail(
         "cvss_version": cve.cvss_version,
         "cvss_vector": cve.cvss_vector,
         "cvss_details": cve.cvss_details_json or {},
+        "cvss_metrics": serialize_cvss_metrics_list(metrics_norm, selected=selected_m),
+        "cvss_provenance": summarize_cvss_provenance(metrics_norm, selected=selected_m),
+        "cvss_display_policy": CVSS_DISPLAY_POLICY_NAME,
+        "cvss_display_policy_description": CVSS_DISPLAY_POLICY_DESCRIPTION,
         "severity": cve.severity,
         "cwe_id": cve.cwe_id,
         "epss_score": cve.epss_score,
@@ -251,6 +280,7 @@ def list_matches(
 
     if not page_ids:
         rows = []
+        metrics_by_cve_pk = {}
     else:
         raw_rows = db.execute(
             select(
@@ -278,6 +308,9 @@ def list_matches(
                 RiskAssessment.priority_label,
                 RiskAssessment.risk_score,
                 RiskAssessment.rationale,
+                CVE.id,
+                CVE.cvss_version,
+                CVE.cvss_details_json,
             )
             .join(Technology, TechnologyCVEMatch.technology_id == Technology.id)
             .join(CVE, TechnologyCVEMatch.cve_pk == CVE.id)
@@ -286,12 +319,17 @@ def list_matches(
         ).all()
         row_map = {r[0]: r for r in raw_rows}
         rows = [row_map[mid] for mid in page_ids if mid in row_map]
+        cve_pks = list({r[24] for r in rows})
+        metrics_by_cve_pk = {}
+        if cve_pks:
+            for cm in db.scalars(select(CVECVSSMetric).where(CVECVSSMetric.cve_pk.in_(cve_pks))).all():
+                metrics_by_cve_pk.setdefault(cm.cve_pk, []).append(metric_from_orm(cm))
 
-    return {
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "items": [
+    items_out = []
+    for r in rows:
+        ms = metrics_by_cve_pk.get(r[24], [])
+        sel_m = select_display_cvss(ms)
+        items_out.append(
             {
                 "match_id": r[0],
                 "technology_id": r[9],
@@ -302,6 +340,10 @@ def list_matches(
                 "cve_id": r[14],
                 "cve_title": r[15],
                 "cvss_score": r[16],
+                "cvss_version": r[25],
+                "cvss_details": r[26] or {},
+                "cvss_metrics": serialize_cvss_metrics_list(ms, selected=sel_m),
+                "cvss_provenance": summarize_cvss_provenance(ms, selected=sel_m),
                 "severity": r[17],
                 "is_kev": r[18],
                 "epss_score": r[19],
@@ -318,8 +360,13 @@ def list_matches(
                 "risk_score": r[22] if r[22] is not None else 0.0,
                 "risk_rationale": r[23] or "",
             }
-            for r in rows
-        ],
+        )
+
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": items_out,
     }
 
 
@@ -344,7 +391,7 @@ def export_matches_csv(
     w.writerow([
         "cve_id", "technology_name", "installed_version", "version_status",
         "match_classification", "match_method", "priority_level", "risk_score",
-        "cvss_score", "severity", "is_kev", "rationale",
+        "cvss_score", "cvss_version", "severity", "is_kev", "rationale",
     ])
     for m, t, c, ra in rows:
         w.writerow([
@@ -354,7 +401,7 @@ def export_matches_csv(
                 m.match_classification, m.match_method,
                 ra.priority_level if ra else "Informational",
                 ra.risk_score if ra else 0.0,
-                c.cvss_score, c.severity, c.is_kev, m.rationale,
+                c.cvss_score, c.cvss_version, c.severity, c.is_kev, m.rationale,
             )
         ])
     return StreamingResponse(

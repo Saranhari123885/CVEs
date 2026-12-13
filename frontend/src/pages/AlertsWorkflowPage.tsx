@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, hasPermission } from '../api/client';
 import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
+import {
+  provenanceBadgeClass,
+  provenanceLabel,
+  summarizeConflictingMetrics,
+} from '../utils/cvssProvenance';
 
 interface Props {
   initialAlertUid?: string | null;
@@ -249,7 +254,23 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
                     <td><span className={`badge badge-${a.priority_level.toLowerCase()}`}>{a.priority_level}</span></td>
                     <td>
                       <div><strong>{a.cve_id}</strong> {a.is_kev && <span className="badge badge-critical">KEV</span>}</div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{a.technology_name}</div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {a.technology_name}
+                        {a.cvss_score != null && ` · CVSS ${a.cvss_score}${a.cvss_version ? ` (v${a.cvss_version})` : ''}`}
+                        {a.cvss_provenance?.overall_status && (
+                          <span
+                            className={`badge ${provenanceBadgeClass(a.cvss_provenance.overall_status)}`}
+                            style={{ marginLeft: 4, fontSize: 10 }}
+                          >
+                            {a.cvss_provenance.overall_status}
+                          </span>
+                        )}
+                        {a.cvss_provenance?.has_conflict && (
+                          <span className="badge badge-critical" style={{ marginLeft: 4, fontSize: 10 }}>
+                            CONFLICTED
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td><span className="badge badge-info">{a.status}</span></td>
                     <td><span className={`badge ${statusBadge(a.telegram_status)}`}>{a.telegram_status || 'NONE'}</span></td>
@@ -295,6 +316,30 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
             <button type="button" className="btn-secondary" onClick={() => setDetail(null)}>Close</button>
           </div>
           <p style={{ fontSize: 13 }}><strong>{detail.cve_id}</strong> on <strong>{detail.technology_name}</strong></p>
+          {detail.cvss_score != null && (
+            <div style={{ fontSize: 12, marginBottom: 8 }}>
+              <strong>Primary CVSS:</strong> {detail.cvss_score} {detail.cvss_version ? `(v${detail.cvss_version})` : ''} —{' '}
+              <code>{detail.cvss_vector || 'N/A'}</code>{' '}
+              {detail.cvss_provenance?.overall_status && (
+                <span className={`badge ${provenanceBadgeClass(detail.cvss_provenance.overall_status)}`}>
+                  {provenanceLabel(detail.cvss_provenance.overall_status)}
+                </span>
+              )}
+              {detail.cvss_provenance?.has_conflict && (
+                <div style={{ fontSize: 11, color: '#f97316', marginTop: 3 }}>
+                  Source Conflict: {summarizeConflictingMetrics(detail.cvss_metrics)}
+                </div>
+              )}
+              {detail.cvss_metrics?.length > 0 && (
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                  All stored CVSS:{' '}
+                  {detail.cvss_metrics
+                    .map((cm: any) => `v${cm.cvss_version}: ${cm.score ?? 'N/A'} (${cm.severity}, ${cm.source}, ${provenanceLabel(cm.provenance_status)}${cm.consistency_status && cm.consistency_status !== 'NOT_COMPARABLE' ? `/${cm.consistency_status}` : ''})`)
+                    .join(' | ')}
+                </div>
+              )}
+            </div>
+          )}
           <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{detail.summary?.rationale}</p>
 
           {canInvestigate ? (

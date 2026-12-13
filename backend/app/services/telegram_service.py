@@ -205,6 +205,7 @@ def format_telegram_cve_alert(
     vulnerability_name: Optional[str] = None,
     cvss_version: Optional[str] = None,
     cvss_vector: Optional[str] = None,
+    cvss_details: Optional[Dict[str, Any]] = None,
     ecosystem: Optional[str] = None,
     installed_version: Optional[str] = None,
     version_status: Optional[str] = None,
@@ -249,6 +250,16 @@ def format_telegram_cve_alert(
     vuln_name = (vulnerability_name or "").strip() or "Not available"
     cvss_str = f"{cvss_score:.1f}" if cvss_score is not None else "Not available"
     cvss_ver_str = (cvss_version or "").strip() or "Not available"
+    if isinstance(cvss_details, dict) and len(cvss_details) > 1 and cvss_score is not None:
+        extras = []
+        for ver_k in ("4.0", "3.1", "3.0", "2.0"):
+            if ver_k == cvss_version:
+                continue
+            ent = cvss_details.get(ver_k)
+            if isinstance(ent, dict) and ent.get("score") is not None:
+                extras.append(f"v{ver_k}: {ent['score']} {ent.get('severity', '')}".strip())
+        if extras:
+            cvss_str = f"{cvss_str} (also {', '.join(extras)})"
 
     eco_str = (ecosystem or "").strip() or "Unknown"
     if not installed_version or version_status in ("UNKNOWN", "IMPORTED_NAME_ONLY") or installed_version.upper() == "UNKNOWN":
@@ -454,8 +465,9 @@ def build_telegram_cve_alert_from_models(
         dashboard_url=settings.DASHBOARD_PUBLIC_URL,
         trigger_reason=trigger_reason or alert.trigger_reason,
         vulnerability_name=(cve.title if cve else None),
-        cvss_version=(cve.cvss_version if cve else None),
+        cvss_version=(cve.cvss_version if cve else payload.get("cvss_version")),
         cvss_vector=(cve.cvss_vector if cve else None),
+        cvss_details=(cve.cvss_details_json if cve else payload.get("cvss_details")),
         ecosystem=ecosystem,
         installed_version=(tech.installed_version if tech else None),
         version_status=(tech.version_status if tech else payload.get("version_verification_status")),

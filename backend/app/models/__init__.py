@@ -2,7 +2,7 @@
 
 from app.database.session import Base
 from app.models.alerts import Alert, AlertDelivery, InvestigationRecord, SecurityRecipient
-from app.models.cve import AffectedProduct, CVE, VulnerabilitySource
+from app.models.cve import AffectedProduct, CVE, CVECVSSMetric, VulnerabilitySource
 from app.models.inventory import (
     Asset,
     InventoryImport,
@@ -31,6 +31,7 @@ __all__ = [
     "TechnologyAlias",
     "VulnerabilitySource",
     "CVE",
+    "CVECVSSMetric",
     "AffectedProduct",
     "TechnologyCVEMatch",
     "RiskAssessment",

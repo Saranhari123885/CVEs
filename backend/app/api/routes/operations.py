@@ -10,9 +10,16 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_user_permissions, require_permission
+from app.collectors.cvss_utils import (
+    CVSS_DISPLAY_POLICY_NAME,
+    metric_from_orm,
+    select_display_cvss,
+    serialize_cvss_metrics_list,
+    summarize_cvss_provenance,
+)
 from app.collectors.manager import ensure_sources_seeded
 from app.core.config import get_settings
 from app.database.session import get_db
@@ -127,11 +134,25 @@ def list_alerts(
         for d in delivs:
             notif_by_alert.setdefault(d.alert_id, []).append(d)
 
+    cve_ids = list({a.cve_id for a in rows if a.cve_id})
+    cves_by_id = {}
+    if cve_ids:
+        for c_row in db.scalars(select(CVE).options(selectinload(CVE.cvss_metrics)).where(CVE.cve_id.in_(cve_ids))).all():
+            cves_by_id[c_row.cve_id] = c_row
+
     items = []
     for a in rows:
         dlist = notif_by_alert.get(a.id, [])
         tg_list = [d for d in dlist if d.channel == "TELEGRAM"]
         push_list = [d for d in dlist if d.channel == "BROWSER_PUSH"]
+        c_row = cves_by_id.get(a.cve_id)
+        c_metrics = [metric_from_orm(m) for m in (c_row.cvss_metrics or [])] if c_row else []
+        c_sel = select_display_cvss(c_metrics)
+        summary_out = dict(a.summary_payload or {})
+        if c_row is not None:
+            summary_out.setdefault("cvss_version", c_row.cvss_version)
+            if "cvss_details" not in summary_out and c_row.cvss_details_json:
+                summary_out["cvss_details"] = c_row.cvss_details_json
 
         def _agg(lst):
             if not lst:
@@ -164,7 +185,13 @@ def list_alerts(
                 "is_kev": a.is_kev,
                 "status": a.status,
                 "trigger_reason": a.trigger_reason,
-                "summary": a.summary_payload,
+                "summary": summary_out,
+                "cvss_score": c_row.cvss_score if c_row else summary_out.get("cvss_score"),
+                "cvss_version": c_row.cvss_version if c_row else summary_out.get("cvss_version"),
+                "cvss_vector": c_row.cvss_vector if c_row else None,
+                "cvss_details": (c_row.cvss_details_json if c_row else summary_out.get("cvss_details")) or {},
+                "cvss_metrics": serialize_cvss_metrics_list(c_metrics, selected=c_sel),
+                "cvss_provenance": summarize_cvss_provenance(c_metrics, selected=c_sel),
                 "telegram_status": _agg(tg_list),
                 "browser_push_status": _agg(push_list),
                 "recipient_count": len(rec_keys),
@@ -353,6 +380,17 @@ def get_alert_detail(
         .where(InvestigationRecord.alert_id == alert.id)
         .order_by(InvestigationRecord.created_at.desc())
     ).all()
+    cve_obj = db.scalar(
+        select(CVE).options(selectinload(CVE.cvss_metrics)).where(CVE.cve_id == alert.cve_id)
+    )
+    metrics_norm = [metric_from_orm(m) for m in (cve_obj.cvss_metrics or [])] if cve_obj else []
+    sel_m = select_display_cvss(metrics_norm)
+    summary_out = dict(alert.summary_payload or {})
+    if cve_obj is not None:
+        summary_out.setdefault("cvss_version", cve_obj.cvss_version)
+        if "cvss_details" not in summary_out and cve_obj.cvss_details_json:
+            summary_out["cvss_details"] = cve_obj.cvss_details_json
+
     return {
         "alert_uid": alert.alert_uid,
         "cve_id": alert.cve_id,
@@ -362,7 +400,14 @@ def get_alert_detail(
         "is_kev": alert.is_kev,
         "status": alert.status,
         "trigger_reason": alert.trigger_reason,
-        "summary": alert.summary_payload,
+        "summary": summary_out,
+        "cvss_score": cve_obj.cvss_score if cve_obj else summary_out.get("cvss_score"),
+        "cvss_version": cve_obj.cvss_version if cve_obj else summary_out.get("cvss_version"),
+        "cvss_vector": cve_obj.cvss_vector if cve_obj else None,
+        "cvss_details": (cve_obj.cvss_details_json if cve_obj else summary_out.get("cvss_details")) or {},
+        "cvss_metrics": serialize_cvss_metrics_list(metrics_norm, selected=sel_m),
+        "cvss_provenance": summarize_cvss_provenance(metrics_norm, selected=sel_m),
+        "cvss_display_policy": CVSS_DISPLAY_POLICY_NAME,
         "acknowledged_by": alert.acknowledged_by,
         "investigations": [
             {

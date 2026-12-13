@@ -13,6 +13,13 @@ from app.collectors.base import (
     parse_iso_datetime,
     severity_from_cvss,
 )
+from app.collectors.cvss_utils import (
+    NormalizedCVSSMetric,
+    build_cvss_details_map,
+    parse_cvss_score,
+    select_display_cvss,
+    validate_cvss_vector,
+)
 from app.core.config import get_settings
 from app.models.cve import VulnerabilitySource
 
@@ -120,13 +127,33 @@ class MSRCCollector(BaseCollector):
                 notes = v.get("Notes") or []
                 desc = next((n.get("Value", "") for n in notes if n.get("Type") == 1 or n.get("Title") == "Description"), title)
 
-                score = None
-                vector = None
+                pub_dt = parse_iso_datetime(doc_meta.get("InitialReleaseDate"))
+                mod_dt = parse_iso_datetime(doc_meta.get("CurrentReleaseDate"))
+                msrc_metrics: List[NormalizedCVSSMetric] = []
+                seen_msrc_vers: set[str] = set()
                 for cs in v.get("CVSSScoreSets") or []:
-                    score = cs.get("BaseScore")
-                    vector = cs.get("Vector")
-                    if score is not None:
-                        break
+                    sc = parse_cvss_score(cs.get("BaseScore"))
+                    vec, det_ver = validate_cvss_vector(cs.get("Vector"))
+                    ver = det_ver or ("3.1" if sc is not None else None)
+                    if not ver or (sc is None and vec is None):
+                        continue
+                    if ver in seen_msrc_vers:
+                        continue
+                    seen_msrc_vers.add(ver)
+                    msrc_metrics.append(
+                        NormalizedCVSSMetric(
+                            cvss_version=ver,
+                            source_name="MSRC",
+                            metric_type="Vendor",
+                            base_score=sc,
+                            severity=severity_from_cvss(sc),
+                            vector_string=vec,
+                            published_at=pub_dt,
+                            source_updated_at=mod_dt,
+                        )
+                    )
+                best_msrc = select_display_cvss(msrc_metrics)
+                msrc_details = build_cvss_details_map(msrc_metrics)
 
                 affected: List[NormalizedAffectedProduct] = []
                 seen_prods = set()
@@ -158,14 +185,22 @@ class MSRCCollector(BaseCollector):
                         description=desc,
                         primary_source_name="MSRC",
                         source_record_id=doc_id,
-                        cvss_score=float(score) if score is not None else None,
-                        cvss_version="3.1" if score is not None else None,
-                        cvss_vector=vector,
-                        severity=severity_from_cvss(float(score) if score is not None else None),
-                        published_at=parse_iso_datetime(doc_meta.get("InitialReleaseDate")),
-                        last_modified_at=parse_iso_datetime(doc_meta.get("CurrentReleaseDate")),
+                        cvss_score=best_msrc.base_score if best_msrc else None,
+                        cvss_version=best_msrc.cvss_version if best_msrc else None,
+                        cvss_vector=best_msrc.vector_string if best_msrc else None,
+                        cvss_details=msrc_details,
+                        cvss_metrics=msrc_metrics,
+                        severity=best_msrc.severity if best_msrc else "UNKNOWN",
+                        published_at=pub_dt,
+                        last_modified_at=mod_dt,
                         references=[f"https://msrc.microsoft.com/update-guide/vulnerability/{cve_id}"],
                         affected_products=affected,
+                        raw_payload={
+                            "CVE": cve_id,
+                            "DocID": doc_id,
+                            "Title": title[:200],
+                            "CVSSScoreSets": v.get("CVSSScoreSets") or [],
+                        },
                     )
                 )
 

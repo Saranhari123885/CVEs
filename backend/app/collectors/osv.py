@@ -20,6 +20,12 @@ from app.collectors.base import (
     NormalizedCVE,
     parse_iso_datetime,
 )
+from app.collectors.cvss_utils import (
+    NormalizedCVSSMetric,
+    build_cvss_details_map,
+    select_display_cvss,
+    validate_cvss_vector,
+)
 from app.core.config import get_settings
 from app.models.cve import VulnerabilitySource
 
@@ -27,20 +33,44 @@ from app.models.cve import VulnerabilitySource
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b")
 
 
-def _extract_osv_severity(vuln: dict) -> tuple[Optional[float], Optional[str], Optional[str], str]:
+def _extract_osv_severity(vuln: dict) -> tuple[Optional[float], Optional[str], Optional[str], str, Optional[dict], List[NormalizedCVSSMetric]]:
     db_spec = vuln.get("database_specific") or {}
     sev_str = str(db_spec.get("severity") or "").upper()
     if sev_str == "MODERATE":
         sev_str = "MEDIUM"
     if sev_str not in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
         sev_str = "UNKNOWN"
+
+    pub_dt = parse_iso_datetime(vuln.get("published"))
+    mod_dt = parse_iso_datetime(vuln.get("modified"))
+    metrics: List[NormalizedCVSSMetric] = []
+    seen_vers: set[str] = set()
     for item in vuln.get("severity", []) or []:
-        stype = str(item.get("type") or "")
+        stype = str(item.get("type") or "").upper()
         val = str(item.get("score") or "")
-        ver = "3.1" if "V3" in stype.upper() else ("4.0" if "V4" in stype.upper() else None)
-        if val.startswith("CVSS:"):
-            return None, ver, val, sev_str
-    return None, None, None, sev_str
+        hint_ver = "3.1" if "V3" in stype else ("4.0" if "V4" in stype else ("2.0" if "V2" in stype else None))
+        vec, det_ver = validate_cvss_vector(val)
+        ver = det_ver or hint_ver
+        if not vec or not ver or ver in seen_vers:
+            continue
+        seen_vers.add(ver)
+        metrics.append(
+            NormalizedCVSSMetric(
+                cvss_version=ver,
+                source_name="OSV",
+                metric_type="Vendor",
+                base_score=None,
+                severity=sev_str,
+                vector_string=vec,
+                published_at=pub_dt,
+                source_updated_at=mod_dt,
+            )
+        )
+    best = select_display_cvss(metrics)
+    details = build_cvss_details_map(metrics)
+    if best is not None:
+        return best.base_score, best.cvss_version, best.vector_string, sev_str, details, metrics
+    return None, None, None, sev_str, details, metrics
 
 
 _OSV_MAX_ZIP_BYTES = 80 * 1024 * 1024
@@ -58,7 +88,7 @@ def _parse_osv_vuln(vuln: dict, eco_label: str, fallback_id: str = "") -> Normal
     summary = vuln.get("summary") or vuln.get("details") or vid
     details = vuln.get("details") or summary
     refs = [r.get("url") for r in (vuln.get("references") or []) if r.get("url")]
-    c_score, c_ver, c_vec, sev = _extract_osv_severity(vuln)
+    c_score, c_ver, c_vec, sev, c_details, c_metrics = _extract_osv_severity(vuln)
 
     affected_list: List[NormalizedAffectedProduct] = []
     if not is_withdrawn:
@@ -115,6 +145,8 @@ def _parse_osv_vuln(vuln: dict, eco_label: str, fallback_id: str = "") -> Normal
         cvss_score=c_score,
         cvss_version=c_ver,
         cvss_vector=c_vec,
+        cvss_details=c_details,
+        cvss_metrics=c_metrics,
         severity=sev,
         published_at=parse_iso_datetime(vuln.get("published")),
         last_modified_at=parse_iso_datetime(vuln.get("modified")),

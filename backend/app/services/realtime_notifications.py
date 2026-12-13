@@ -19,6 +19,12 @@ from app.models.matching import RiskAssessment, TechnologyCVEMatch
 from app.models.notifications import NotificationOutboxEvent, NotificationPreference
 from app.models.system import ApplicationSetting
 from app.models.telegram import NotificationDelivery, TelegramRecipient
+from app.notifications.transition import (
+    AlertTransition,
+    is_escalation_transition,
+    parse_priority_change_reason,
+    priority_rank,
+)
 from app.services.browser_push_service import (
     PRIORITY_TO_SEVERITY,
     SEVERITY_RANK,
@@ -301,9 +307,83 @@ def _in_quiet_hours(now_utc: datetime, policy: Dict[str, Any], user_pref: Option
     return cur_m >= start_m or cur_m < end_m
 
 
+def _resolve_bundle_transition(
+    alert: Alert,
+    ra: Optional[RiskAssessment],
+    transitions_by_alert_id: Optional[Dict[int, AlertTransition]],
+) -> Dict[str, Any]:
+    """Extract normalized transition metadata for an alert bundle."""
+    tr = transitions_by_alert_id.get(alert.id) if transitions_by_alert_id and alert.id else None
+    if tr is not None:
+        return {
+            "event_type": tr.event_type,
+            "trigger_reason": tr.trigger_reason,
+            "old_priority": tr.old_priority,
+            "new_priority": tr.new_priority,
+            "old_risk_score": tr.old_risk_score,
+            "new_risk_score": tr.new_risk_score,
+            "transition_direction": tr.transition_direction,
+            "transition_reason": tr.transition_reason,
+            "is_escalation": tr.is_escalation,
+        }
+
+    trig = alert.trigger_reason or "NEW_MATCH"
+    summary = alert.summary_payload if isinstance(alert.summary_payload, dict) else {}
+    old_prio = summary.get("old_priority")
+    new_prio = summary.get("new_priority") or (ra.priority_level if ra else alert.priority_level)
+    if not old_prio:
+        parsed = parse_priority_change_reason(trig)
+        if parsed:
+            old_prio, new_prio = parsed
+
+    if trig in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS") or trig.startswith("PRIORITY_ESCALATED_"):
+        ev_type = "ALERT_ESCALATED"
+        direction = "ESCALATED"
+        is_esc = True
+    elif trig.startswith("PRIORITY_DEESCALATED_") or trig == "CLASSIFICATION_DEESCALATED":
+        ev_type = "ALERT_DEESCALATED"
+        direction = "DEESCALATED"
+        is_esc = False
+    elif trig.startswith("PRIORITY_CHANGED_") and old_prio and new_prio:
+        if priority_rank(new_prio) < priority_rank(old_prio):
+            ev_type = "ALERT_ESCALATED"
+            direction = "ESCALATED"
+            is_esc = True
+        elif priority_rank(new_prio) > priority_rank(old_prio):
+            ev_type = "ALERT_DEESCALATED"
+            direction = "DEESCALATED"
+            is_esc = False
+        else:
+            ev_type = "RISK_SCORE_UPDATED"
+            direction = "SCORE_UPDATED"
+            is_esc = False
+    elif trig.startswith("RISK_SCORE_UPDATED") or trig == "STATE_UPDATED":
+        ev_type = "RISK_SCORE_UPDATED"
+        direction = "SCORE_UPDATED"
+        is_esc = False
+    else:
+        ev_type = "ALERT_CREATED"
+        direction = "CREATED"
+        is_esc = False
+
+    return {
+        "event_type": ev_type,
+        "trigger_reason": trig,
+        "old_priority": old_prio,
+        "new_priority": new_prio,
+        "old_risk_score": summary.get("old_risk_score"),
+        "new_risk_score": ra.risk_score if ra else summary.get("risk_score"),
+        "transition_direction": summary.get("transition_direction") or direction,
+        "transition_reason": summary.get("transition_reason") or f"Transition classified via {trig}",
+        "is_escalation": is_esc,
+    }
+
+
 def enqueue_alert_outbox_events(
     db: Session,
     alert_bundles: Sequence[Tuple[Alert, CVE, Technology, RiskAssessment]],
+    *,
+    transitions_by_alert_id: Optional[Dict[int, AlertTransition]] = None,
 ) -> List[NotificationOutboxEvent]:
     """Create deduplicated transactional outbox events inside the same DB transaction as finding/alert creation."""
     created: List[NotificationOutboxEvent] = []
@@ -318,34 +398,29 @@ def enqueue_alert_outbox_events(
     )
     seen_batch_keys: Set[Tuple[str, str]] = set()
     packages_by_key: Dict[Tuple[str, str], List[str]] = {}
-    for alert, cve, tech, _ra in sorted_bundles:
-        ev_type = (
-            "ALERT_ESCALATED"
-            if alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
-            or (alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
-            else "ALERT_CREATED"
-        )
-        packages_by_key.setdefault((cve.cve_id, ev_type), []).append(tech.original_name)
-
+    resolved_meta: List[Tuple[Alert, CVE, Technology, RiskAssessment, Dict[str, Any]]] = []
     for alert, cve, tech, ra in sorted_bundles:
+        tmeta = _resolve_bundle_transition(alert, ra, transitions_by_alert_id)
+        bkey = (cve.cve_id, tmeta["event_type"])
+        packages_by_key.setdefault(bkey, []).append(tech.original_name)
+        resolved_meta.append((alert, cve, tech, ra, tmeta))
+
+    for alert, cve, tech, ra, tmeta in resolved_meta:
         sev = (cve.severity or PRIORITY_TO_SEVERITY.get(ra.priority_level, "HIGH")).upper()
-        ev_type = (
-            "ALERT_ESCALATED"
-            if alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
-            or (alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
-            else "ALERT_CREATED"
-        )
+        ev_type = tmeta["event_type"]
         batch_key = (cve.cve_id, ev_type)
         if batch_key in seen_batch_keys:
             continue
         seen_batch_keys.add(batch_key)
 
-        if ev_type != "ALERT_ESCALATED":
+        is_escalation = bool(tmeta["is_escalation"])
+        if not is_escalation and ev_type != "RISK_SCORE_UPDATED":
             eligible, reason = is_cve_eligible_for_live_notification(cve)
             if not eligible:
                 logger.info(
-                    "Skipping live outbox notification for past/undated CVE %s (%s); alert %s kept in dashboard.",
+                    "Skipping live outbox notification for past/undated CVE %s (%s; %s); alert %s kept in dashboard.",
                     cve.cve_id,
+                    ev_type,
                     reason,
                     alert.alert_uid,
                 )
@@ -359,8 +434,17 @@ def enqueue_alert_outbox_events(
                     NotificationOutboxEvent.status.in_(("PENDING", "PROCESSING")),
                 )
             )
-            if existing_open is not None:
-                continue
+        else:
+            existing_open = db.scalar(
+                select(NotificationOutboxEvent.id).where(
+                    NotificationOutboxEvent.cve_id == cve.cve_id,
+                    NotificationOutboxEvent.event_type == ev_type,
+                    NotificationOutboxEvent.priority_level == ra.priority_level,
+                    NotificationOutboxEvent.status.in_(("PENDING", "PROCESSING")),
+                )
+            )
+        if existing_open is not None:
+            continue
 
         matched_pkgs = packages_by_key.get(batch_key, [tech.original_name])
         ev = NotificationOutboxEvent(
@@ -377,7 +461,14 @@ def enqueue_alert_outbox_events(
                 "cvss_score": cve.cvss_score,
                 "is_kev": cve.is_kev,
                 "match_classification": alert.match_classification,
-                "trigger_reason": alert.trigger_reason,
+                "trigger_reason": tmeta["trigger_reason"],
+                "old_priority": tmeta["old_priority"],
+                "new_priority": tmeta["new_priority"],
+                "old_risk_score": tmeta["old_risk_score"],
+                "new_risk_score": tmeta["new_risk_score"],
+                "transition_direction": tmeta["transition_direction"],
+                "transition_reason": tmeta["transition_reason"],
+                "is_escalation": is_escalation,
             },
             status="PENDING",
             attempt_count=0,
@@ -436,11 +527,17 @@ def process_outbox_event(
     tech = db.get(Technology, match.technology_id) if match else None
     ra = db.scalar(select(RiskAssessment).where(RiskAssessment.match_id == alert.match_id)) if match else None
 
-    is_escalation_event = (
-        event.event_type == "ALERT_ESCALATED"
-        or alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
-        or (alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
+    is_escalation_event = is_escalation_transition(
+        event_type=event.event_type,
+        trigger_reason=alert.trigger_reason,
+        payload_json=event.payload_json if isinstance(event.payload_json, dict) else None,
     )
+    if event.event_type == "RISK_SCORE_UPDATED":
+        event.status = "COMPLETED"
+        event.last_error = "Score-only update recorded; external notification suppressed."
+        event.processed_at = utcnow()
+        db.flush()
+        return stats
     if not is_escalation_event:
         eligible, reason = is_cve_eligible_for_live_notification(cve)
         if not eligible:
@@ -488,11 +585,7 @@ def process_outbox_event(
             parse_mode=tg_client.parse_mode,
         )
 
-        is_escalation = (
-            event.event_type == "ALERT_ESCALATED"
-            or alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
-            or (alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
-        )
+        is_escalation = is_escalation_event
         for rec in recipients:
             if PRIORITY_RANK.get(alert.priority_level, 5) > PRIORITY_RANK.get(rec.min_priority, 2):
                 continue

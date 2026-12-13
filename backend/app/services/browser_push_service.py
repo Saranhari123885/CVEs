@@ -27,6 +27,7 @@ from app.models.inventory import Technology
 from app.models.matching import RiskAssessment
 from app.models.notifications import BrowserPushSubscription, NotificationPreference
 from app.models.telegram import NotificationDelivery
+from app.notifications.transition import is_escalation_transition
 
 
 logger = logging.getLogger(__name__)
@@ -235,11 +236,15 @@ def build_push_alert_payload(
     match_classification: str = "POTENTIAL_MATCH",
     detected_at: Optional[datetime] = None,
     dashboard_url: str = "",
+    cvss_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create a concise Web Push JSON payload strictly from verified DB values."""
     sev = (severity or PRIORITY_TO_SEVERITY.get(priority_level, "HIGH")).upper()
     dt_str = (detected_at or utcnow()).strftime("%d-%b-%Y %H:%M UTC")
-    cvss_display = f"{cvss_score:.1f}" if cvss_score is not None else "Not available"
+    if cvss_score is not None:
+        cvss_display = f"{cvss_score:.1f} (v{cvss_version})" if cvss_version else f"{cvss_score:.1f}"
+    else:
+        cvss_display = "Not available"
     base = (dashboard_url or "").rstrip("/")
     rel_url = f"/?section=alerts&alert={alert_uid}"
     full_url = f"{base}{rel_url}" if base.startswith(("http://", "https://")) else rel_url
@@ -249,6 +254,7 @@ def build_push_alert_payload(
         "cve_id": cve_id,
         "severity": sev,
         "cvss_score": cvss_score,
+        "cvss_version": cvss_version,
         "priority_level": priority_level,
         "match_classification": match_classification,
         "alert_uid": alert_uid,
@@ -453,12 +459,13 @@ def dispatch_browser_push_for_alert(
         match_classification=alert.match_classification,
         detected_at=alert.created_at,
         dashboard_url=settings.DASHBOARD_PUBLIC_URL,
+        cvss_version=cve.cvss_version if cve else (alert.summary_payload or {}).get("cvss_version"),
     )
     rendered = f"{payload['title']}: {payload['body']}"
 
-    is_escalation = (
-        alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
-        or (alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
+    is_escalation = is_escalation_transition(
+        trigger_reason=alert.trigger_reason,
+        payload_json=alert.summary_payload if isinstance(alert.summary_payload, dict) else None,
     )
     for sub in subs:
         if not is_manual_resend:
@@ -611,6 +618,7 @@ def retry_pending_push_deliveries(
                 match_classification=alert.match_classification,
                 detected_at=alert.created_at,
                 dashboard_url=settings.DASHBOARD_PUBLIC_URL,
+                cvss_version=(alert.summary_payload or {}).get("cvss_version"),
             )
             if alert
             else {

@@ -14,6 +14,12 @@ from app.models.alerts import Alert, AlertDelivery, SecurityRecipient
 from app.models.cve import CVE
 from app.models.inventory import Technology
 from app.models.matching import RiskAssessment, TechnologyCVEMatch
+from app.notifications.transition import (
+    PRIORITY_RANK,
+    AlertTransition,
+    classify_alert_transition,
+    is_escalation_transition,
+)
 from app.notifications.whatsapp import WhatsAppCloudClient, format_whatsapp_alert_message
 from app.services.browser_push_service import WebPushClient
 from app.services.realtime_notifications import (
@@ -27,8 +33,6 @@ from app.services.telegram_service import TelegramBotClient
 
 
 logger = logging.getLogger(__name__)
-
-PRIORITY_RANK = {"P1": 1, "P2": 2, "P3": 3, "P4": 4, "Informational": 5}
 
 
 def compute_alert_fingerprint(
@@ -102,6 +106,7 @@ def process_alerts_and_notifications(
     }
     cooldown_sent_this_run = set()
     new_alert_bundles = []
+    transition_by_alert_id: Dict[int, AlertTransition] = {}
 
     for m in matches:
         cve = cves.get(m.cve_pk)
@@ -110,8 +115,9 @@ def process_alerts_and_notifications(
         if not cve or not tech or not ra:
             continue
 
-        # Only generate alerts for P1, P2, or P3 (skip P4/Informational noise unless escalated)
-        if PRIORITY_RANK.get(ra.priority_level, 5) > 3:
+        prior_alerts = existing_by_match.get(m.id, [])
+        # Only generate brand-new alerts for P1, P2, or P3; allow P4/Informational only if de-escalating a prior alert
+        if PRIORITY_RANK.get(ra.priority_level, 5) > 3 and not prior_alerts:
             continue
 
         fp = compute_alert_fingerprint(
@@ -125,21 +131,63 @@ def process_alerts_and_notifications(
 
         if fp in existing_by_fp:
             stats["alerts_deduped"] += 1
+            existing_alert = existing_by_fp[fp]
+            prev_payload = dict(existing_alert.summary_payload or {})
+            prev_score = prev_payload.get("risk_score")
+            if prev_score is not None and ra.risk_score is not None and abs(float(ra.risk_score) - float(prev_score)) >= 0.05:
+                score_transition = classify_alert_transition(
+                    has_prior_alert=True,
+                    old_priority=existing_alert.priority_level,
+                    new_priority=ra.priority_level,
+                    old_match_classification=existing_alert.match_classification,
+                    new_match_classification=m.match_classification,
+                    old_is_kev=existing_alert.is_kev,
+                    new_is_kev=cve.is_kev,
+                    old_risk_score=float(prev_score),
+                    new_risk_score=float(ra.risk_score),
+                )
+                prev_payload.update(
+                    {
+                        "cvss_score": cve.cvss_score,
+                        "cvss_version": cve.cvss_version,
+                        "cvss_details": cve.cvss_details_json or {},
+                        "severity": cve.severity,
+                        "epss_score": cve.epss_score,
+                        "version_verification_status": m.version_verification_status,
+                        "previous_risk_score": float(prev_score),
+                        "risk_score": ra.risk_score,
+                        "rationale": ra.rationale,
+                        "last_score_transition_reason": score_transition.transition_reason,
+                    }
+                )
+                existing_alert.summary_payload = prev_payload
+                new_alert_bundles.append((existing_alert, cve, tech, ra))
+                transition_by_alert_id[existing_alert.id] = score_transition
             continue
 
-        # Determine meaningful trigger reason if prior alert existed for this match_id
-        prior_alerts = existing_by_match.get(m.id, [])
-        trigger_reason = "NEW_MATCH"
-        if prior_alerts:
-            latest_prior = sorted(prior_alerts, key=lambda x: x.created_at)[-1]
-            if latest_prior.match_classification != "CONFIRMED_AFFECTED" and m.match_classification == "CONFIRMED_AFFECTED":
-                trigger_reason = "ESCALATED_TO_CONFIRMED"
-            elif not latest_prior.is_kev and cve.is_kev:
-                trigger_reason = "NEW_KEV_STATUS"
-            elif latest_prior.priority_level != ra.priority_level:
-                trigger_reason = f"PRIORITY_CHANGED_{latest_prior.priority_level}_TO_{ra.priority_level}"
-            else:
-                trigger_reason = "STATE_UPDATED"
+        # Determine explicit transition classification from prior alerts for this match_id
+        def _alert_sort_key(a: Alert):
+            dt = a.created_at
+            if dt is None:
+                dt = datetime.min.replace(tzinfo=timezone.utc)
+            elif dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return (dt, a.id or 0)
+
+        latest_prior = max(prior_alerts, key=_alert_sort_key) if prior_alerts else None
+        prior_score = (latest_prior.summary_payload or {}).get("risk_score") if latest_prior else None
+        transition = classify_alert_transition(
+            has_prior_alert=latest_prior is not None,
+            old_priority=latest_prior.priority_level if latest_prior else None,
+            new_priority=ra.priority_level,
+            old_match_classification=latest_prior.match_classification if latest_prior else None,
+            new_match_classification=m.match_classification,
+            old_is_kev=latest_prior.is_kev if latest_prior else None,
+            new_is_kev=cve.is_kev,
+            old_risk_score=float(prior_score) if prior_score is not None else None,
+            new_risk_score=float(ra.risk_score) if ra.risk_score is not None else None,
+        )
+        trigger_reason = transition.trigger_reason
 
         alert_uid = f"ALT-{uuid.uuid4().hex[:10].upper()}"
         action_text = _recommended_action(m.match_classification, cve.is_kev)
@@ -156,10 +204,17 @@ def process_alerts_and_notifications(
             trigger_reason=trigger_reason,
             summary_payload={
                 "cvss_score": cve.cvss_score,
+                "cvss_version": cve.cvss_version,
+                "cvss_details": cve.cvss_details_json or {},
                 "severity": cve.severity,
                 "epss_score": cve.epss_score,
                 "version_verification_status": m.version_verification_status,
+                "old_priority": transition.old_priority,
+                "new_priority": transition.new_priority,
+                "old_risk_score": transition.old_risk_score,
                 "risk_score": ra.risk_score,
+                "transition_direction": transition.transition_direction,
+                "transition_reason": transition.transition_reason,
                 "rationale": ra.rationale,
                 "recommended_action": action_text,
             },
@@ -167,13 +222,12 @@ def process_alerts_and_notifications(
         db.add(alert)
         db.flush()
         existing_by_fp[fp] = alert
+        existing_by_match.setdefault(m.id, []).append(alert)
         new_alert_bundles.append((alert, cve, tech, ra))
+        transition_by_alert_id[alert.id] = transition
         stats["alerts_created"] += 1
 
-        is_escalation = (
-            trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
-            or trigger_reason.startswith("PRIORITY_CHANGED_")
-        )
+        is_escalation = transition.is_escalation
         wa_eligible, _wa_reason = is_cve_eligible_for_live_notification(cve)
         if recipients and (wa_eligible or is_escalation):
             msg_body = format_whatsapp_alert_message(
@@ -288,9 +342,9 @@ def process_alerts_and_notifications(
             fd_eligible, _ = is_cve_eligible_for_live_notification(fd_cve)
             fd_escalated = bool(
                 fd_alert
-                and (
-                    fd_alert.trigger_reason in ("ESCALATED_TO_CONFIRMED", "NEW_KEV_STATUS")
-                    or (fd_alert.trigger_reason or "").startswith("PRIORITY_CHANGED_")
+                and is_escalation_transition(
+                    trigger_reason=fd_alert.trigger_reason,
+                    payload_json=fd_alert.summary_payload if isinstance(fd_alert.summary_payload, dict) else None,
                 )
             )
             if not fd_eligible and not fd_escalated:
@@ -326,10 +380,17 @@ def process_alerts_and_notifications(
             fd.status_history = hist
             stats["notifications_failed"] += 1
 
-    created_events = enqueue_alert_outbox_events(db, new_alert_bundles)
+    created_events = enqueue_alert_outbox_events(
+        db,
+        new_alert_bundles,
+        transitions_by_alert_id=transition_by_alert_id,
+    )
     stats["outbox_events_created"] = len(created_events)
 
     for alert, cve, tech, ra in new_alert_bundles:
+        tr = transition_by_alert_id.get(alert.id)
+        if tr and tr.event_type == "RISK_SCORE_UPDATED":
+            continue
         realtime_broker.publish(
             "alert.created",
             {

@@ -13,6 +13,15 @@ from app.collectors.base import (
     NormalizedAffectedProduct,
     NormalizedCVE,
     parse_iso_datetime,
+    severity_from_cvss,
+)
+from app.collectors.cvss_utils import (
+    NormalizedCVSSMetric,
+    build_cvss_details_map,
+    extract_redhat_cvss_metrics,
+    parse_cvss_score,
+    select_display_cvss,
+    validate_cvss_vector,
 )
 from app.core.config import get_settings
 from app.models.cve import VulnerabilitySource
@@ -155,8 +164,11 @@ class RedHatCollector(BaseCollector):
                             affected_status="AFFECTED",
                         )
                     )
-                score_val = item.get("cvss3_score") or item.get("cvss_score")
-                cvss_ver = "3.1" if item.get("cvss3_score") else ("2.0" if item.get("cvss_score") else None)
+                pub_dt = parse_iso_datetime(item.get("public_date"))
+                rh_metrics = extract_redhat_cvss_metrics(item, published_at=pub_dt)
+                best_m = select_display_cvss(rh_metrics)
+                cvss_details = build_cvss_details_map(rh_metrics)
+                final_sev = sev if sev != "UNKNOWN" else (best_m.severity if best_m else "UNKNOWN")
                 page_cves.append(
                     NormalizedCVE(
                         cve_id=cve_id,
@@ -164,11 +176,14 @@ class RedHatCollector(BaseCollector):
                         description=desc,
                         primary_source_name="REDHAT_RHSA",
                         source_record_id=cve_id,
-                        cvss_score=float(score_val) if score_val else None,
-                        cvss_version=cvss_ver,
-                        severity=sev,
+                        cvss_score=best_m.base_score if best_m else None,
+                        cvss_version=best_m.cvss_version if best_m else None,
+                        cvss_vector=best_m.vector_string if best_m else None,
+                        cvss_details=cvss_details,
+                        cvss_metrics=rh_metrics,
+                        severity=final_sev,
                         cwe_id=item.get("CWE"),
-                        published_at=parse_iso_datetime(item.get("public_date")),
+                        published_at=pub_dt,
                         references=[item.get("resource_url")] if item.get("resource_url") else [],
                         affected_products=affected,
                         raw_payload=item,
@@ -342,6 +357,55 @@ class GitHubAdvisoryCollector(BaseCollector):
                 refs = [adv.get("html_url")] if adv.get("html_url") else []
                 refs.extend([r for r in (adv.get("references") or []) if isinstance(r, str)][:10])
 
+                pub_dt = parse_iso_datetime(adv.get("published_at"))
+                upd_dt = parse_iso_datetime(adv.get("updated_at"))
+                ghsa_metrics: List[NormalizedCVSSMetric] = []
+                cvss_sevs = adv.get("cvss_severities") if isinstance(adv.get("cvss_severities"), dict) else {}
+                for field_key, fallback_ver in (("cvss_v4", "4.0"), ("cvss_v3", "3.1")):
+                    sub = cvss_sevs.get(field_key)
+                    if isinstance(sub, dict):
+                        sc = parse_cvss_score(sub.get("score"))
+                        vec, det_ver = validate_cvss_vector(sub.get("vector_string"))
+                        # GitHub omits unset CVSS slots using {"score": 0.0, "vector_string": null}
+                        if vec is None and (sc is None or sc == 0.0):
+                            continue
+                        ver = det_ver or fallback_ver
+                        ghsa_metrics.append(
+                            NormalizedCVSSMetric(
+                                cvss_version=ver,
+                                source_name="GITHUB_GHSA",
+                                metric_type="Vendor",
+                                base_score=sc,
+                                severity=severity_from_cvss(sc) if sc is not None else sev_mapped,
+                                vector_string=vec,
+                                published_at=pub_dt,
+                                source_updated_at=upd_dt,
+                            )
+                        )
+                cvss_sc = parse_cvss_score(cvss.get("score"))
+                cvss_vec, det_cv = validate_cvss_vector(cvss.get("vector_string"))
+                if cvss_vec is None and (cvss_sc is None or cvss_sc == 0.0):
+                    cvss_sc = None
+                if (cvss_sc is not None or cvss_vec is not None) and not any(
+                    m.cvss_version == (det_cv or "3.1") for m in ghsa_metrics
+                ):
+                    ver = det_cv or ("3.1" if cvss_sc is not None else None)
+                    if ver:
+                        ghsa_metrics.append(
+                            NormalizedCVSSMetric(
+                                cvss_version=ver,
+                                source_name="GITHUB_GHSA",
+                                metric_type="Vendor",
+                                base_score=cvss_sc,
+                                severity=severity_from_cvss(cvss_sc) if cvss_sc is not None else sev_mapped,
+                                vector_string=cvss_vec,
+                                published_at=pub_dt,
+                                source_updated_at=upd_dt,
+                            )
+                        )
+                best_ghsa = select_display_cvss(ghsa_metrics)
+                ghsa_details = build_cvss_details_map(ghsa_metrics)
+
                 page_cves.append(
                     NormalizedCVE(
                         cve_id=cve_id,
@@ -351,11 +415,14 @@ class GitHubAdvisoryCollector(BaseCollector):
                         source_record_id=ghsa_id,
                         record_status="WITHDRAWN" if is_withdrawn else "ACTIVE",
                         advisory_ids=[a for a in alias_ids if a != cve_id],
-                        cvss_score=cvss.get("score"),
-                        cvss_vector=cvss.get("vector_string"),
+                        cvss_score=best_ghsa.base_score if best_ghsa else cvss_sc,
+                        cvss_version=best_ghsa.cvss_version if best_ghsa else det_cv,
+                        cvss_vector=best_ghsa.vector_string if best_ghsa else cvss_vec,
+                        cvss_details=ghsa_details,
+                        cvss_metrics=ghsa_metrics,
                         severity=sev_mapped,
-                        published_at=parse_iso_datetime(adv.get("published_at")),
-                        last_modified_at=parse_iso_datetime(adv.get("updated_at")),
+                        published_at=pub_dt,
+                        last_modified_at=upd_dt,
                         references=refs,
                         affected_products=affected,
                         raw_payload=adv,
