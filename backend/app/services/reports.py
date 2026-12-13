@@ -6,6 +6,7 @@ import io
 from typing import List, Tuple
 
 from fpdf import FPDF
+from fpdf.enums import XPos, YPos
 import openpyxl
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -162,6 +163,8 @@ def generate_report_bytes(db: Session, report_type: str, fmt: str) -> Tuple[byte
     if fmt == "xlsx":
         wb = openpyxl.Workbook()
         ws = wb.active
+        if ws is None:
+            raise ValueError("Unable to initialize active worksheet for XLSX export.")
         ws.title = title[:31]
         ws.append([f"TechStack CVE Watch — {title}"])
         ws.append([f"Generated: {generated_at}", f"Sources: {attribution}"])
@@ -182,10 +185,10 @@ def generate_report_bytes(db: Session, report_type: str, fmt: str) -> Tuple[byte
         pdf.set_auto_page_break(auto=True, margin=12)
         pdf.add_page()
         pdf.set_font("Helvetica", "B", 14)
-        pdf.cell(0, 8, f"TechStack CVE Watch - {title}", ln=True)
+        pdf.cell(0, 8, f"TechStack CVE Watch - {title}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_font("Helvetica", "", 9)
-        pdf.cell(0, 5, f"Generated: {generated_at} | Attribution: {attribution}", ln=True)
-        pdf.cell(0, 5, f"Total rows: {len(rows)} (showing up to 250 rows in PDF summary)", ln=True)
+        pdf.cell(0, 5, f"Generated: {generated_at} | Attribution: {attribution}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.cell(0, 5, f"Total rows: {len(rows)} (showing up to 250 rows in PDF summary)", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.ln(3)
 
         col_w = max(22.0, 270.0 / max(1, len(headers)))

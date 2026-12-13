@@ -13,14 +13,13 @@ import pytest
 from sqlalchemy import select
 
 from app.collectors.base import NormalizedAffectedProduct, NormalizedCVE, upsert_normalized_cve
-from app.core.security import create_access_token, hash_token_sha256
 from app.matching.engine import run_matching_engine
 from app.matching.version_eval import compare_dpkg_versions
 from app.models.alerts import Alert, SecurityRecipient
+from app.models.inventory import Technology
 from app.models.matching import TechnologyCVEMatch
 from app.models.notifications import BrowserPushSubscription, NotificationOutboxEvent
-from app.models.rbac import PasswordResetToken, UserSession
-from app.models.system import AuditLog, User
+from app.models.system import User
 from app.models.telegram import NotificationDelivery, TelegramRecipient
 from app.notifications.alert_service import process_alerts_and_notifications
 from app.notifications.whatsapp import WhatsAppCloudClient
@@ -35,7 +34,7 @@ from app.services.realtime_notifications import (
     trigger_async_outbox_worker,
 )
 from app.services.reports import generate_report_bytes, sanitize_spreadsheet_cell
-from app.services.telegram_service import TelegramBotClient, TelegramSendResult
+from app.services.telegram_service import TelegramBotClient
 
 
 def _create_custom_role_user(client, admin_headers, db_session, *, role_name: str, permissions: list, employee_id: str, email: str, password: str):
@@ -386,6 +385,7 @@ def test_csv_xlsx_formula_injection_audit_redaction_and_sse_auth_regressions(cli
     xlsx_bytes, _, _ = generate_report_bytes(db_session, "full_inventory", "xlsx")
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
     ws = wb.active
+    assert ws is not None
     formula_cells = [
         cell
         for row in ws.iter_rows()
@@ -393,7 +393,7 @@ def test_csv_xlsx_formula_injection_audit_redaction_and_sse_auth_regressions(cli
         if isinstance(cell.value, str) and "cmd|'/C calc'" in cell.value
     ]
     assert len(formula_cells) >= 1
-    assert all(c.value.startswith("'=cmd|") and c.data_type == "s" for c in formula_cells)
+    assert all(isinstance(c.value, str) and c.value.startswith("'=cmd|") and c.data_type == "s" for c in formula_cells)
 
     # Audit log redacts sensitive keys automatically
     entry = record_audit_log(
@@ -404,6 +404,7 @@ def test_csv_xlsx_formula_injection_audit_redaction_and_sse_auth_regressions(cli
         resource_type="user",
         details={"temporary_password": "LeakPassword!", "nested": {"vapid_private_key": "LeakKey!"}, "safe": "ok"},
     )
+    assert entry.details_json is not None
     assert entry.details_json["temporary_password"] == "[REDACTED]"
     assert entry.details_json["nested"]["vapid_private_key"] == "[REDACTED]"
     assert entry.details_json["safe"] == "ok"
@@ -443,7 +444,8 @@ def test_matching_version_eval_and_outbox_recovery_regressions(db_session):
     # Linux Ubuntu tech must NOT match Windows MSRC advisory, and STALE version cannot become NOT_AFFECTED
     import_inventory_bytes(db_session, b"Application,version,os\nopenssl,3.0.2-0ubuntu1.10,Ubuntu jammy\n", "u_host.csv")
     # Re-import partial without openssl as complete_snapshot so it becomes STALE
-    tech_row = db_session.scalar(select(Technology := __import__("app.models.inventory", fromlist=["Technology"]).Technology))
+    tech_row = db_session.scalar(select(Technology))
+    assert tech_row is not None
     tech_row.version_status = "STALE"
 
     upsert_normalized_cve(

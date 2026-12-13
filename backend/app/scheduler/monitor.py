@@ -150,10 +150,11 @@ def stop_scheduler() -> None:
 
 def get_scheduler_status() -> dict:
     settings = get_settings()
-    running = bool(_scheduler and _scheduler.running)
+    scheduler = _scheduler
+    running = bool(scheduler and scheduler.running)
     next_run = None
-    if running:
-        job = _scheduler.get_job("five_minute_cve_monitor")
+    if running and scheduler is not None:
+        job = scheduler.get_job("five_minute_cve_monitor")
         if job and job.next_run_time:
             next_run = job.next_run_time.isoformat()
     return {

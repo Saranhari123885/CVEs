@@ -5,7 +5,7 @@ using CVSS, severity, CISA KEV, EPSS, match confidence, and optional asset
 criticality/exposure (without ever fabricating missing values).
 """
 
-from typing import Dict
+from typing import Any, Dict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -28,7 +28,7 @@ def compute_risk_for_match(
     match: TechnologyCVEMatch,
     cve: CVE,
     tech: Technology,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
     """Compute an explainable priority level and risk score."""
     if match.match_classification == "NOT_AFFECTED":
         return {

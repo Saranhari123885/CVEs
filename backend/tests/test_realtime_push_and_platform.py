@@ -1,10 +1,8 @@
 """Automated tests for Browser Push, Transactional Outbox, SSE Real-Time Updates, Analytics, and System Health."""
 
-import asyncio
 import json
 
 import httpx
-import pytest
 from pywebpush import WebPushException
 from sqlalchemy import select
 
@@ -12,10 +10,9 @@ from app.api.routes.browser_push import get_push_client
 from app.collectors.base import NormalizedAffectedProduct, NormalizedCVE, upsert_normalized_cve
 from app.main import app
 from app.matching.engine import run_matching_engine
-from app.models.alerts import Alert
 from app.models.notifications import BrowserPushSubscription, NotificationOutboxEvent
 from app.models.system import AuditLog
-from app.models.telegram import NotificationDelivery, TelegramRecipient
+from app.models.telegram import TelegramRecipient
 from app.notifications.alert_service import process_alerts_and_notifications
 from app.risk.engine import run_risk_prioritization
 from app.services.browser_push_service import WebPushClient, build_push_alert_payload

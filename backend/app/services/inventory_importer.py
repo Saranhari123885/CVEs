@@ -175,6 +175,8 @@ def parse_inventory_bytes(content: bytes, filename: str) -> ParsedInventoryBundl
     if ext == "xlsx":
         wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         ws = wb.active
+        if ws is None:
+            raise ValueError("Uploaded XLSX workbook has no active worksheet.")
         row_iter = ws.iter_rows(values_only=True)
         header = next(row_iter, None)
         header_idx = 0

@@ -10,11 +10,10 @@ from app.core.config import Settings
 from app.core.logging_config import RedactingFilter
 from app.core.security import hash_token_sha256
 from app.matching.engine import run_matching_engine
-from app.models.alerts import Alert
 from app.models.cve import AffectedProduct, CVE
 from app.models.notifications import BrowserPushSubscription
-from app.models.system import AuditLog, User
-from app.models.telegram import NotificationDelivery, TelegramRecipient
+from app.models.system import AuditLog
+from app.models.telegram import TelegramRecipient
 from app.notifications.alert_service import process_alerts_and_notifications
 from app.risk.engine import run_risk_prioritization
 from app.services.browser_push_service import WebPushClient

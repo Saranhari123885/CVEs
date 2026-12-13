@@ -7,7 +7,7 @@ import hmac
 import logging
 import re
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 import uuid
 
 import httpx
@@ -330,7 +330,7 @@ class WhatsAppCloudClient:
             if close_after:
                 client.close()
 
-    def verify_meta_configuration(self) -> Dict[str, object]:
+    def verify_meta_configuration(self) -> Dict[str, Any]:
         """Verify Phone Number ID, Access Token, WABA ID, and template approval against Meta Graph API (read-only)."""
         s = self.settings
         blockers: List[str] = []

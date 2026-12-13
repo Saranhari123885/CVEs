@@ -14,17 +14,14 @@ from app.core.logging_config import RedactingFilter
 from app.main import app
 from app.matching.engine import run_matching_engine
 from app.models.alerts import Alert, AlertDelivery, SecurityRecipient
-from app.models.system import ApplicationSetting
-from app.models.telegram import NotificationDelivery, TelegramLinkToken, TelegramRecipient
+from app.models.telegram import NotificationDelivery, TelegramRecipient
 from app.notifications.alert_service import process_alerts_and_notifications
-from app.notifications.whatsapp import WhatsAppCloudClient, hash_phone_number, mask_phone_number
+from app.notifications.whatsapp import hash_phone_number, mask_phone_number
 from app.risk.engine import run_risk_prioritization
 from app.services.inventory_importer import import_inventory_bytes
 from app.services.telegram_service import (
     TelegramBotClient,
     format_telegram_cve_alert,
-    hash_link_token,
-    mask_chat_id,
     retry_pending_telegram_deliveries,
     sanitize_telegram_error,
 )

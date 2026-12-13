@@ -7,8 +7,8 @@ from sqlalchemy import select
 
 import app.api.deps as deps_mod
 from app.core.config import get_settings
-from app.core.security import hash_password, hash_token_sha256, verify_password
-from app.models.rbac import PasswordResetToken, UserSession
+from app.core.security import hash_token_sha256, verify_password
+from app.models.rbac import PasswordResetToken
 from app.models.system import AuditLog, User
 
 
@@ -171,8 +171,10 @@ def test_login_first_login_pwd_change_lockout_cookies_and_sessions(client, db_se
     # Clear cookies and test progressive account lockout on repeated invalid attempts
     client.cookies.clear()
     settings = get_settings()
+    bad = None
     for _ in range(settings.LOGIN_LOCKOUT_THRESHOLD):
         bad = client.post("/api/v1/auth/login", json={"identifier": "bob@company.internal", "password": "WrongPassword!99"})
+    assert bad is not None
     assert bad.status_code in (401, 423)
     locked = client.post("/api/v1/auth/login", json={"identifier": "bob@company.internal", "password": "NewStrongPassword#2026"})
     assert locked.status_code == 423
@@ -431,7 +433,7 @@ def test_notification_account_association_and_privacy_isolation(client, db_sessi
 
     # Owning employee registers successfully; record is bound to analyst's user_id
     analyst_user = db_session.scalar(select(User).where(User.username == "test_analyst"))
-    auditor_user = db_session.scalar(select(User).where(User.username == "test_auditor"))
+    assert analyst_user is not None
     own_tg = client.post(
         "/api/v1/telegram/register",
         json={"link_token": raw_link_token, "telegram_chat_id": "555111222", "full_name": "Analyst TG"},

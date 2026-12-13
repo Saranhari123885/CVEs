@@ -1,7 +1,7 @@
 """SQLAlchemy engine, session factory, and declarative base."""
 
 from contextlib import contextmanager
-from typing import Generator
+from typing import Any, Dict, Generator
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -15,8 +15,8 @@ class Base(DeclarativeBase):
 
 def _build_engine():
     settings = get_settings()
-    connect_args = {}
-    engine_kwargs = {
+    connect_args: Dict[str, Any] = {}
+    engine_kwargs: Dict[str, Any] = {
         "pool_pre_ping": True,
         "future": True,
     }

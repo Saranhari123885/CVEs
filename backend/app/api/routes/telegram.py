@@ -391,7 +391,13 @@ def revoke_telegram_link_token(
         details={"token_id": tok.id, "target_username": tok.username},
     )
     db.commit()
-    return {"id": tok.id, "status": "REVOKED", "revoked_at": tok.revoked_at.isoformat(), "revoked_by": tok.revoked_by}
+    revoked_at = tok.revoked_at
+    return {
+        "id": tok.id,
+        "status": "REVOKED",
+        "revoked_at": revoked_at.isoformat() if revoked_at is not None else None,
+        "revoked_by": tok.revoked_by,
+    }
 
 
 @router.post("/telegram/register", status_code=201)

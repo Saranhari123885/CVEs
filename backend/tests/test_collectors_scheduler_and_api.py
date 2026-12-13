@@ -129,7 +129,7 @@ def test_rbac_authorization_and_audit_logging(client, auth_headers, db_session):
     assert "*" in r_adm_ok.json()["whatsapp_number_masked"]
 
     logs = db_session.scalars(select(AuditLog)).all()
-    actions = {l.action for l in logs}
+    actions = {entry.action for entry in logs}
     assert "IMPORT_INVENTORY" in actions
     assert "ADD_WHATSAPP_RECIPIENT" in actions
 

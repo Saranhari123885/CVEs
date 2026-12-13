@@ -57,10 +57,13 @@ def test_csv_and_json_import_with_explicit_versions_and_diff(db_session):
     json_bytes = json.dumps({"packages": ["apache2", "terraform"]}).encode("utf-8")
     imp2 = import_inventory_bytes(db_session, json_bytes, "host2.json", import_mode="partial_update")
     db_session.commit()
+    assert imp2.diff_summary is not None
     assert imp2.diff_summary["added_count"] == 1
     assert imp2.diff_summary["stale_marked_count"] == 0
     # openssl must NOT be marked STALE on a partial upload
-    assert db_session.scalar(select(Technology).where(Technology.original_name == "openssl")).version_status == "UNKNOWN"
+    ssl_row = db_session.scalar(select(Technology).where(Technology.original_name == "openssl"))
+    assert ssl_row is not None
+    assert ssl_row.version_status == "UNKNOWN"
 
 
 def test_invalid_entries_host_json_and_complete_snapshot_stale(db_session):
@@ -87,11 +90,14 @@ def test_invalid_entries_host_json_and_complete_snapshot_stale(db_session):
     }).encode("utf-8")
     imp_host = import_inventory_bytes(db_session, host_json, "prod-web-01.json", import_mode="complete_snapshot")
     db_session.commit()
+    assert imp_host.diff_summary is not None
     assert imp_host.diff_summary["stale_marked_count"] == 1  # valid-pkg marked STALE, not deleted
     tech_ssl = db_session.scalar(select(Technology).where(Technology.original_name == "openssl"))
+    assert tech_ssl is not None
     assert tech_ssl.host_identifier == "prod-web-01"
     assert tech_ssl.version_status == "EXPLICIT_VERIFIED"
     assert tech_ssl.os_release == "jammy"
     tech_stale = db_session.scalar(select(Technology).where(Technology.original_name == "valid-pkg"))
+    assert tech_stale is not None
     assert tech_stale.version_status == "STALE"
 

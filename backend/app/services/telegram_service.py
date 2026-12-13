@@ -1014,7 +1014,7 @@ def retry_pending_telegram_deliveries(
             nr = item.next_retry_at if item.next_retry_at.tzinfo else item.next_retry_at.replace(tzinfo=timezone.utc)
             if nr > now:
                 continue
-        rec = rec_map.get(item.recipient_id)
+        rec = rec_map.get(item.recipient_id) if item.recipient_id is not None else None
         if not rec:
             item.status = "FAILED"
             item.next_retry_at = None

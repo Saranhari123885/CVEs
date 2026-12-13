@@ -71,7 +71,7 @@ def sanitize_push_error(err: str, private_key: str = "") -> str:
     return msg[:400]
 
 
-def _is_forbidden_ip(ip_obj: ipaddress._BaseAddress) -> bool:
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     mapped = getattr(ip_obj, "ipv4_mapped", None)
     if mapped is not None and _is_forbidden_ip(mapped):
         return True
@@ -150,10 +150,12 @@ class _PinnedHostHTTPAdapter(HTTPAdapter):
 class _SafePushSession(requests.Session):
     """Requests session blocking HTTP redirects and DNS rebinding for Web Push delivery."""
 
-    def resolve_redirects(self, resp: Any, req: Any, **kwargs: Any) -> Any:
-        if resp is None or getattr(resp, "is_redirect", False) or getattr(resp, "status_code", None) in (301, 302, 303, 307, 308):
+    def resolve_redirects(self, resp: Any, req: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(resp, "is_redirect", False) or getattr(resp, "status_code", None) in (301, 302, 303, 307, 308):
             raise ValueError("HTTP redirects are forbidden for Web Push delivery.")
-        return iter(())
+        if False:
+            yield resp
+        return
 
     def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
         kwargs["allow_redirects"] = False
