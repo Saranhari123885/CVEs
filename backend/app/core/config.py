@@ -65,11 +65,16 @@ class Settings(BaseSettings):
     NOTIFY_ONLY_NEWLY_RELEASED_CVES: bool = True
     NEW_CVE_NOTIFICATION_MAX_AGE_HOURS: int = 48
 
-    # External Intelligence Feeds
+    # External Intelligence Feeds & Historical Backfill
     NVD_API_KEY: str = ""
     GITHUB_ADVISORY_TOKEN: str = ""
     HTTP_TIMEOUT_SECONDS: int = 30
+    LARGE_FEED_TIMEOUT_SECONDS: int = 60
     HTTP_MAX_RETRIES: int = 3
+    HISTORICAL_BACKFILL_ENABLED: bool = True
+    HISTORICAL_BACKFILL_START_DATE: str = "2024-01-01"
+    BACKFILL_MAX_PAGES_PER_CYCLE: int = 5
+    OSV_BULK_ECOSYSTEMS: str = "Alpine,PyPI,npm,Go,Maven"
 
     # WhatsApp Business Platform Cloud API
     WHATSAPP_MODE: str = "mock"  # "mock" or "live"

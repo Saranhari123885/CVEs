@@ -44,10 +44,14 @@ def get_dashboard_overview(
         select(
             func.count(CVE.id),
             func.sum(case((CVE.is_kev == True, 1), else_=0)),  # noqa: E712
+            func.sum(case((CVE.cve_id.like("CVE-%"), 1), else_=0)),
+            func.sum(case((~CVE.cve_id.like("CVE-%"), 1), else_=0)),
         )
     ).one()
     cves_collected = int(cve_agg[0] or 0)
     kev_total = int(cve_agg[1] or 0)
+    cve_records_count = int(cve_agg[2] or 0)
+    advisory_records_count = int(cve_agg[3] or 0)
 
     class_rows = db.execute(
         select(TechnologyCVEMatch.match_classification, func.count(TechnologyCVEMatch.id))
@@ -149,6 +153,7 @@ def get_dashboard_overview(
     unverified_os_clues = int(os_agg[1] or 0)
 
     sources = db.scalars(select(VulnerabilitySource).order_by(VulnerabilitySource.name)).all()
+    source_sync_failures = sum(1 for s in sources if s.enabled and s.status in ("ERROR", "DEGRADED"))
 
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     new_findings_today = db.scalar(
@@ -188,6 +193,8 @@ def get_dashboard_overview(
             "total_inventory_entries": total_raw_entries,
             "unique_normalized_packages": unique_packages,
             "cves_collected": cves_collected,
+            "cve_records_count": cve_records_count,
+            "advisory_records_count": advisory_records_count,
             "kev_catalog_count": kev_total,
             "total_matched_findings": total_matched_findings,
             "potential_matches": potential_matches,
@@ -203,6 +210,7 @@ def get_dashboard_overview(
             "pending_investigations": pending_investigations,
             "notifications_sent": notifications_sent,
             "failed_notifications": failed_notifications,
+            "source_sync_failures": source_sync_failures,
             "last_successful_sync": last_sync_job.finished_at.isoformat() if last_sync_job and last_sync_job.finished_at else None,
             "last_inventory_update": latest_import.imported_at.isoformat() if latest_import and latest_import.imported_at else None,
         },
@@ -227,7 +235,17 @@ def get_dashboard_overview(
                 "display_name": s.display_name,
                 "status": s.status,
                 "last_successful_sync": s.last_successful_sync.isoformat() if s.last_successful_sync else None,
+                "last_attempted_sync": s.last_attempted_sync.isoformat() if s.last_attempted_sync else None,
+                "next_sync_at": s.next_sync_at.isoformat() if s.next_sync_at else None,
                 "records_collected": s.records_collected,
+                "retrieved_count": s.retrieved_count,
+                "inserted_count": s.inserted_count,
+                "updated_count": s.updated_count,
+                "failed_count": s.failed_count,
+                "backfill_status": s.backfill_status,
+                "backfill_processed": s.backfill_processed,
+                "backfill_total": s.backfill_total,
+                "last_error": s.last_error,
             }
             for s in sources
         ],

@@ -30,20 +30,31 @@ class CISAKEVCollector(BaseCollector):
             return CollectorResult(source_name=self.source_name, status="ERROR", error_message=err)
 
         if resp.status_code == 304:
-            return CollectorResult(source_name=self.source_name, status="NOT_MODIFIED")
+            return CollectorResult(
+                source_name=self.source_name,
+                status="NOT_MODIFIED",
+                pagination_completed=True,
+                backfill_status="COMPLETED",
+            )
 
-        payload = resp.json()
-        vulns = payload.get("vulnerabilities", [])
-        # Process recent entries first or all if catalog is ~1,200 entries (fast in-memory upsert)
+        payload, jerr = self.parse_json_safe(resp)
+        if jerr or not isinstance(payload, dict):
+            return CollectorResult(source_name=self.source_name, status="ERROR", error_message=jerr or "Invalid KEV JSON")
+        vulns = payload.get("vulnerabilities", []) or []
         collected: List[NormalizedCVE] = []
+        skipped = 0
         for entry in vulns:
             cve_id = entry.get("cveID")
             if not cve_id:
+                skipped += 1
                 continue
             vendor = (entry.get("vendorProject") or "UNKNOWN").strip().lower().replace(" ", "_")
             product = (entry.get("product") or "UNKNOWN").strip().lower().replace(" ", "_")
             vuln_name = entry.get("vulnerabilityName") or cve_id
+            req_action = entry.get("requiredAction")
             desc = entry.get("shortDescription") or vuln_name
+            if req_action:
+                desc = f"{desc}\nRequired Action: {req_action}"
             collected.append(
                 NormalizedCVE(
                     cve_id=cve_id,
@@ -59,6 +70,7 @@ class CISAKEVCollector(BaseCollector):
                     kev_ransomware_use=entry.get("knownRansomwareCampaignUse"),
                     exploitation_status="KNOWN_EXPLOITED",
                     published_at=parse_iso_datetime(entry.get("dateAdded")),
+                    references=["https://www.cisa.gov/known-exploited-vulnerabilities-catalog"],
                     affected_products=[
                         NormalizedAffectedProduct(
                             source_name="CISA_KEV",
@@ -82,5 +94,11 @@ class CISAKEVCollector(BaseCollector):
             new_etag=resp.headers.get("ETag"),
             new_last_modified=resp.headers.get("Last-Modified"),
             new_cursor=payload.get("catalogVersion"),
+            total_reported=len(vulns),
+            skipped_count=skipped,
+            pagination_completed=True,
+            backfill_status="COMPLETED",
+            backfill_processed=len(collected),
+            backfill_total=len(vulns),
         )
 

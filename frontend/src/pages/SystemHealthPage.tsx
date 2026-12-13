@@ -11,6 +11,7 @@ export const SystemHealthPage: React.FC = () => {
   const [sources, setSources] = useState<any[]>([]);
   const [reportTypes, setReportTypes] = useState<any[]>([]);
   const [syncing, setSyncing] = useState(false);
+  const [sourceSyncing, setSourceSyncing] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
 
   const load = async () => {
@@ -57,8 +58,25 @@ export const SystemHealthPage: React.FC = () => {
     }
   };
 
+  const handleSourceSync = async (sourceName: string) => {
+    setSourceSyncing(sourceName);
+    setMsg('');
+    try {
+      const res = await apiFetch(`/monitoring/sources/${encodeURIComponent(sourceName)}/sync`, { method: 'POST' });
+      const sr = res.result || {};
+      setMsg(
+        `Source ${sourceName} sync (${sr.status || 'DONE'}): retrieved ${sr.cves_processed ?? 0}, inserted ${sr.inserted ?? 0}, updated ${sr.updated ?? 0}, matches evaluated ${res.matching?.evaluated_pairs ?? 0}.`
+      );
+      await load();
+    } catch (e: any) {
+      setMsg(e.message || `Failed syncing ${sourceName}`);
+    } finally {
+      setSourceSyncing(null);
+    }
+  };
+
   const statusBadge = (s: string) =>
-    s === 'HEALTHY' || s === 'RUNNING' ? 'badge-ok' : s === 'CONFIGURED' ? 'badge-info' : s === 'DISABLED' ? 'badge-unknown' : 'badge-critical';
+    s === 'HEALTHY' || s === 'RUNNING' ? 'badge-ok' : s === 'CONFIGURED' ? 'badge-info' : s === 'DEGRADED' ? 'badge-medium' : s === 'DISABLED' ? 'badge-unknown' : 'badge-critical';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -124,17 +142,53 @@ export const SystemHealthPage: React.FC = () => {
         </div>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Source</th><th>Status</th><th>Interval</th><th>Records</th><th>Last Sync</th>{canManageCve && <th>Toggle</th>}</tr></thead>
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>Status</th>
+                <th>Backfill</th>
+                <th>Retrieved / New / Upd / Fail</th>
+                <th>Last Sync & Next Run</th>
+                <th>Last Error</th>
+                {canManageCve && <th>Controls</th>}
+              </tr>
+            </thead>
             <tbody>
               {sources.map((s) => (
                 <tr key={s.name}>
-                  <td><strong>{s.display_name}</strong></td>
-                  <td><span className={`badge ${s.status === 'HEALTHY' ? 'badge-ok' : 'badge-critical'}`}>{s.status}</span></td>
-                  <td>{s.sync_interval_minutes} min</td>
-                  <td>{s.records_collected.toLocaleString()}</td>
-                  <td style={{ fontSize: 12 }}>{s.last_successful_sync ? new Date(s.last_successful_sync).toLocaleString() : 'Never'}</td>
+                  <td>
+                    <strong>{s.display_name}</strong>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Every {s.sync_interval_minutes} min</div>
+                  </td>
+                  <td><span className={`badge ${statusBadge(s.status)}`}>{s.status}</span></td>
+                  <td style={{ fontSize: 12 }}>
+                    <span className="badge badge-info">{s.backfill_status || 'N/A'}</span>
+                    {s.backfill_total ? ` (${s.backfill_processed || 0}/${s.backfill_total})` : ''}
+                  </td>
+                  <td style={{ fontSize: 12 }}>
+                    {(s.retrieved_count ?? s.records_collected ?? 0).toLocaleString()} / {s.inserted_count ?? 0} / {s.updated_count ?? 0} / <span style={{ color: (s.failed_count || 0) > 0 ? 'var(--p1)' : 'inherit' }}>{s.failed_count ?? 0}</span>
+                  </td>
+                  <td style={{ fontSize: 11 }}>
+                    <div>OK: {s.last_successful_sync ? new Date(s.last_successful_sync).toLocaleString() : 'Never'}</div>
+                    <div style={{ color: 'var(--text-muted)' }}>Next: {s.next_sync_at ? new Date(s.next_sync_at).toLocaleTimeString() : 'Auto'}</div>
+                  </td>
+                  <td style={{ fontSize: 11, maxWidth: 200, color: s.last_error ? 'var(--p1)' : 'var(--text-muted)' }}>
+                    {s.last_error ? s.last_error.slice(0, 90) : 'None'}
+                  </td>
                   {canManageCve && (
-                    <td><button type="button" className="btn-secondary" onClick={() => toggleSource(s.name, s.enabled)}>{s.enabled ? 'Disable' : 'Enable'}</button></td>
+                    <td className="controls">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={!s.enabled || sourceSyncing === s.name}
+                        onClick={() => handleSourceSync(s.name)}
+                      >
+                        {sourceSyncing === s.name ? 'Syncing...' : 'Sync Now'}
+                      </button>
+                      <button type="button" className="btn-secondary" onClick={() => toggleSource(s.name, s.enabled)}>
+                        {s.enabled ? 'Disable' : 'Enable'}
+                      </button>
+                    </td>
                   )}
                 </tr>
               ))}

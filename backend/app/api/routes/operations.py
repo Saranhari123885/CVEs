@@ -520,15 +520,74 @@ def list_sources(
             "display_name": s.display_name,
             "base_url": s.base_url,
             "enabled": s.enabled,
+            "sync_interval_minutes": s.sync_interval_minutes,
             "status": s.status,
             "last_successful_sync": s.last_successful_sync.isoformat() if s.last_successful_sync else None,
             "last_attempted_sync": s.last_attempted_sync.isoformat() if s.last_attempted_sync else None,
+            "next_sync_at": s.next_sync_at.isoformat() if s.next_sync_at else None,
             "consecutive_failures": s.consecutive_failures,
             "last_error": s.last_error,
             "records_collected": s.records_collected,
+            "total_reported": s.total_reported,
+            "retrieved_count": s.retrieved_count,
+            "inserted_count": s.inserted_count,
+            "updated_count": s.updated_count,
+            "skipped_count": s.skipped_count,
+            "duplicate_count": s.duplicate_count,
+            "failed_count": s.failed_count,
+            "pagination_completed": s.pagination_completed,
+            "backfill_status": s.backfill_status,
+            "backfill_processed": s.backfill_processed,
+            "backfill_total": s.backfill_total,
         }
         for s in sources
     ]
+
+
+@router.post("/monitoring/sources/{source_name}/sync")
+def sync_single_source(
+    source_name: str,
+    request: Request,
+    current_user: User = Depends(require_permission("cve.manage")),
+    db: Session = Depends(get_db),
+):
+    """Trigger immediate sync/backfill for a single intelligence source and correlate newly changed CVEs."""
+    from app.collectors.manager import run_all_collectors
+    from app.services.realtime_notifications import is_live_alert_delivery_allowed, trigger_async_outbox_worker
+
+    ensure_sources_seeded(db)
+    src = db.scalar(select(VulnerabilitySource).where(VulnerabilitySource.name == source_name))
+    if not src:
+        raise HTTPException(status_code=404, detail="Vulnerability source not found.")
+
+    changed_cves: set[str] = set()
+    res = run_all_collectors(db, only_sources=[source_name], force=True, out_changed_cves=changed_cves)
+    match_stats = {"evaluated_pairs": 0, "created": 0, "updated": 0}
+    alert_stats = {"alerts_created": 0, "notifications_sent": 0}
+    if changed_cves:
+        match_stats = run_matching_engine(db, cve_ids=sorted(changed_cves))
+        run_risk_prioritization(db)
+        alert_stats = process_alerts_and_notifications(db, async_outbox=True)
+
+    record_audit_log(
+        db,
+        actor_username=current_user.username,
+        actor_role=current_user.role,
+        action="MANUAL_SOURCE_SYNC",
+        resource_type="vulnerability_source",
+        resource_id=source_name,
+        ip_address=request.client.host if request.client else None,
+        details={"result": res.get(source_name), "changed_cves": len(changed_cves)},
+    )
+    db.commit()
+    if changed_cves and is_live_alert_delivery_allowed():
+        trigger_async_outbox_worker()
+    return {
+        "source_name": source_name,
+        "result": res.get(source_name, {}),
+        "matching": match_stats,
+        "alerts": alert_stats,
+    }
 
 
 @router.patch("/monitoring/sources/{source_name}")

@@ -70,9 +70,12 @@ export const OverviewPage: React.FC<Props> = ({ data, onSyncNow, syncing, onNavi
           <div className="metric-sub">Raw rows: {metrics.total_inventory_entries.toLocaleString()}</div>
         </div>
         <div className="card">
-          <div className="metric-label">CVEs Collected</div>
+          <div className="metric-label">Intelligence Records</div>
           <div className="metric-val">{metrics.cves_collected.toLocaleString()}</div>
-          <div className="metric-sub">CISA KEV records: {metrics.kev_catalog_count.toLocaleString()}</div>
+          <div className="metric-sub">
+            CVEs: {(metrics.cve_records_count ?? metrics.cves_collected).toLocaleString()} | Advisories:{' '}
+            {(metrics.advisory_records_count ?? 0).toLocaleString()} | KEV: {metrics.kev_catalog_count.toLocaleString()}
+          </div>
         </div>
         <div className="card">
           <div className="metric-label">Total Matched Findings</div>
@@ -105,7 +108,7 @@ export const OverviewPage: React.FC<Props> = ({ data, onSyncNow, syncing, onNavi
           <div className="metric-label">Notifications Sent / Failed</div>
           <div className="metric-val">{metrics.notifications_sent.toLocaleString()} / <span style={{ color: metrics.failed_notifications > 0 ? 'var(--p1)' : 'inherit' }}>{metrics.failed_notifications}</span></div>
           <div className="metric-sub">
-            Last scan: {metrics.last_successful_sync ? new Date(metrics.last_successful_sync).toLocaleString() : 'Not run'}
+            Source errors: <strong style={{ color: (metrics.source_sync_failures || 0) > 0 ? 'var(--p1)' : 'inherit' }}>{metrics.source_sync_failures || 0}</strong> | Last scan: {metrics.last_successful_sync ? new Date(metrics.last_successful_sync).toLocaleString() : 'Not run'}
           </div>
         </div>
       </div>
@@ -296,6 +299,7 @@ export const OverviewPage: React.FC<Props> = ({ data, onSyncNow, syncing, onNavi
                 <tr>
                   <th>Source</th>
                   <th>Status</th>
+                  <th>Backfill</th>
                   <th>Records</th>
                   <th>Last Sync</th>
                 </tr>
@@ -305,10 +309,11 @@ export const OverviewPage: React.FC<Props> = ({ data, onSyncNow, syncing, onNavi
                   <tr key={s.name}>
                     <td>{s.display_name}</td>
                     <td>
-                      <span className={`badge ${s.status === 'HEALTHY' ? 'badge-ok' : s.status === 'ERROR' ? 'badge-critical' : 'badge-info'}`}>
+                      <span className={`badge ${s.status === 'HEALTHY' ? 'badge-ok' : s.status === 'DEGRADED' ? 'badge-medium' : s.status === 'ERROR' ? 'badge-critical' : 'badge-info'}`}>
                         {s.status}
                       </span>
                     </td>
+                    <td style={{ fontSize: 11 }}>{s.backfill_status || 'N/A'}</td>
                     <td>{s.records_collected.toLocaleString()}</td>
                     <td style={{ fontSize: 12 }}>{s.last_successful_sync ? new Date(s.last_successful_sync).toLocaleString() : 'Never'}</td>
                   </tr>

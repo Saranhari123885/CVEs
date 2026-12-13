@@ -234,16 +234,20 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Source</th><th>Status</th><th>Last Sync</th><th>Failures</th><th>Records</th><th>Control</th></tr>
+              <tr><th>Source</th><th>Status</th><th>Backfill</th><th>Retrieved / New / Upd / Fail</th><th>Last Sync & Next</th><th>Last Error</th><th>Control</th></tr>
             </thead>
             <tbody>
               {sources.map((s) => (
                 <tr key={s.name}>
                   <td><strong>{s.display_name}</strong><div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{s.base_url}</div></td>
-                  <td><span className={`badge ${s.status === 'HEALTHY' ? 'badge-ok' : s.status === 'ERROR' ? 'badge-critical' : 'badge-info'}`}>{s.status}</span></td>
-                  <td>{s.last_successful_sync ? new Date(s.last_successful_sync).toLocaleString() : 'Never'}</td>
-                  <td>{s.consecutive_failures}</td>
-                  <td>{s.records_collected}</td>
+                  <td><span className={`badge ${s.status === 'HEALTHY' ? 'badge-ok' : s.status === 'DEGRADED' ? 'badge-medium' : s.status === 'ERROR' ? 'badge-critical' : 'badge-info'}`}>{s.status}</span></td>
+                  <td style={{ fontSize: 12 }}>{s.backfill_status || 'N/A'}</td>
+                  <td style={{ fontSize: 12 }}>{s.retrieved_count ?? s.records_collected} / {s.inserted_count ?? 0} / {s.updated_count ?? 0} / {s.failed_count ?? 0}</td>
+                  <td style={{ fontSize: 11 }}>
+                    <div>{s.last_successful_sync ? new Date(s.last_successful_sync).toLocaleString() : 'Never'}</div>
+                    <div style={{ color: 'var(--text-muted)' }}>Next: {s.next_sync_at ? new Date(s.next_sync_at).toLocaleTimeString() : 'Auto'}</div>
+                  </td>
+                  <td style={{ fontSize: 11, maxWidth: 180, color: s.last_error ? 'var(--p1)' : 'var(--text-muted)' }}>{s.last_error ? s.last_error.slice(0, 80) : 'None'}</td>
                   <td>
                     {hasPermission('cve.manage') && (
                       <button type="button" className="btn-secondary" onClick={() => toggleSource(s.name, s.enabled)}>

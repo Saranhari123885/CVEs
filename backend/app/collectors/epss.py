@@ -28,9 +28,18 @@ class EPSSCollector(BaseCollector):
         if err or resp is None:
             return CollectorResult(source_name=self.source_name, status="ERROR", error_message=err)
         if resp.status_code == 304:
-            return CollectorResult(source_name=self.source_name, status="NOT_MODIFIED")
+            return CollectorResult(
+                source_name=self.source_name,
+                status="NOT_MODIFIED",
+                pagination_completed=True,
+                backfill_status="COMPLETED",
+            )
 
-        rows = resp.json().get("data", [])
+        payload, jerr = self.parse_json_safe(resp)
+        if jerr or not isinstance(payload, dict):
+            return CollectorResult(source_name=self.source_name, status="ERROR", error_message=jerr or "Invalid EPSS JSON")
+
+        rows = payload.get("data", []) or []
         epss_by_cve = {}
         for row in rows:
             cid = row.get("cve")
@@ -53,4 +62,7 @@ class EPSSCollector(BaseCollector):
             cves=[],
             new_etag=resp.headers.get("ETag"),
             new_last_modified=resp.headers.get("Last-Modified"),
+            total_reported=len(rows),
+            pagination_completed=True,
+            backfill_status="COMPLETED",
         )

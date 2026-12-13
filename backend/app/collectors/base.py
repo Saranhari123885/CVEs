@@ -3,9 +3,11 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import json
 import logging
+import random
 import time
-from typing import List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import httpx
 from sqlalchemy import select
@@ -45,9 +47,12 @@ class NormalizedCVE:
     description: str
     primary_source_name: str
     source_record_id: Optional[str] = None
+    record_status: str = "ACTIVE"  # ACTIVE, REJECTED, WITHDRAWN
+    advisory_ids: List[str] = field(default_factory=list)
     cvss_score: Optional[float] = None
     cvss_version: Optional[str] = None
     cvss_vector: Optional[str] = None
+    cvss_details: Optional[dict] = None
     severity: str = "UNKNOWN"
     cwe_id: Optional[str] = None
     is_kev: bool = False
@@ -71,6 +76,14 @@ class CollectorResult:
     new_last_modified: Optional[str] = None
     new_cursor: Optional[str] = None
     error_message: Optional[str] = None
+    total_reported: Optional[int] = None
+    skipped_count: int = 0
+    failed_count: int = 0
+    pagination_completed: bool = True
+    backfill_status: Optional[str] = None
+    backfill_cursor: Optional[str] = None
+    backfill_processed: Optional[int] = None
+    backfill_total: Optional[int] = None
 
 
 def parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
@@ -126,17 +139,22 @@ class BaseCollector:
     def __init__(self, client: Optional[httpx.Client] = None):
         settings = get_settings()
         self.timeout = settings.HTTP_TIMEOUT_SECONDS
+        self.large_feed_timeout = settings.LARGE_FEED_TIMEOUT_SECONDS
         self.max_retries = settings.HTTP_MAX_RETRIES
         self._external_client = client
 
-    def _get_client(self) -> httpx.Client:
+    def _get_client(self, timeout_override: Optional[float] = None) -> httpx.Client:
         if self._external_client is not None:
             return self._external_client
         return httpx.Client(
-            timeout=self.timeout,
+            timeout=timeout_override or self.timeout,
             headers={"User-Agent": "TechStack-CVE-Watch/1.0 (+internal-secops)"},
             follow_redirects=True,
         )
+
+    def _sleep(self, seconds: float) -> None:
+        if self._external_client is None and seconds > 0:
+            time.sleep(seconds)
 
     def request_with_retry(
         self,
@@ -148,8 +166,10 @@ class BaseCollector:
         headers: Optional[dict] = None,
         etag: Optional[str] = None,
         last_modified: Optional[str] = None,
+        timeout: Optional[float] = None,
+        max_bytes: Optional[int] = None,
     ) -> Tuple[Optional[httpx.Response], Optional[str]]:
-        """Execute HTTP request with ETag/Last-Modified, 429 Retry-After, and exponential backoff."""
+        """Execute HTTP request with ETag/Last-Modified, 429 Retry-After, jittered backoff, and size guard."""
         req_headers = dict(headers or {})
         if etag:
             req_headers["If-None-Match"] = etag
@@ -157,7 +177,7 @@ class BaseCollector:
             req_headers["If-Modified-Since"] = last_modified
 
         close_after = self._external_client is None
-        client = self._get_client()
+        client = self._get_client(timeout_override=timeout)
         last_err = None
         try:
             for attempt in range(self.max_retries):
@@ -166,38 +186,81 @@ class BaseCollector:
                     if resp.status_code == 304:
                         return resp, None
                     if resp.status_code == 429:
-                        wait_s = min(_parse_retry_after(resp.headers.get("Retry-After")), 30)
-                        logger.warning("[%s] Rate limited (429). Waiting %ss", self.source_name, wait_s)
+                        wait_s = min(_parse_retry_after(resp.headers.get("Retry-After")), 30) + random.uniform(0.15, 0.75)
+                        logger.warning("[%s] Rate limited (429). Waiting %.1fs", self.source_name, wait_s)
                         if attempt < self.max_retries - 1:
-                            time.sleep(wait_s)
+                            self._sleep(wait_s)
                             continue
                     if resp.status_code in (400, 401, 403, 404, 410):
                         last_err = f"HTTP {resp.status_code} (non-retryable client error)"
                         break
                     if resp.status_code >= 500:
-                        wait_s = 2 ** attempt
-                        logger.warning("[%s] Server %s; retry in %ss", self.source_name, resp.status_code, wait_s)
+                        wait_s = min((2 ** attempt) + random.uniform(0.1, 0.5), 15.0)
+                        logger.warning("[%s] Server %s; retry in %.1fs", self.source_name, resp.status_code, wait_s)
                         if attempt < self.max_retries - 1:
-                            time.sleep(wait_s)
+                            self._sleep(wait_s)
                             continue
                     resp.raise_for_status()
+                    if max_bytes and len(resp.content) > max_bytes:
+                        return None, f"Payload exceeded {max_bytes // (1024 * 1024)}MB safety limit"
                     return resp, None
                 except (httpx.RequestError, httpx.HTTPStatusError) as exc:
                     last_err = str(exc)
                     if attempt < self.max_retries - 1:
-                        time.sleep(min(2 ** attempt, 8))
+                        self._sleep(min((2 ** attempt) + random.uniform(0.1, 0.5), 8.0))
             return None, last_err or "Unknown HTTP failure"
         finally:
             if close_after:
                 client.close()
 
+    @staticmethod
+    def parse_json_safe(resp: httpx.Response) -> Tuple[Optional[Any], Optional[str]]:
+        try:
+            return resp.json(), None
+        except (ValueError, json.JSONDecodeError) as exc:
+            return None, f"Invalid JSON payload from source: {exc}"
+
     def collect(self, db: Session, source: VulnerabilitySource) -> CollectorResult:
         raise NotImplementedError
 
+    def collect_batches(
+        self,
+        db: Session,
+        source: VulnerabilitySource,
+        batch_cb: Optional[Callable[[CollectorResult], None]] = None,
+    ) -> CollectorResult:
+        """Default batch execution wraps collect() cleanly for test/legacy collectors."""
+        res = self.collect(db, source)
+        if batch_cb is not None and res.cves:
+            batch_cb(res)
+        return res
 
-def upsert_normalized_cve(db: Session, item: NormalizedCVE) -> CVE:
-    """Insert or update a CVE and merge its normalized affected products without duplicates."""
+
+def _normalize_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def upsert_normalized_cve_with_outcome(db: Session, item: NormalizedCVE) -> Tuple[CVE, str]:
+    """Insert or update a CVE, merge multi-source provenance/aliases, and return (CVE, INSERTED|UPDATED|DEDUPED)."""
+    now_utc = datetime.now(timezone.utc)
     cve = db.scalar(select(CVE).where(CVE.cve_id == item.cve_id))
+    if cve is None and item.advisory_ids:
+        cve = db.scalar(select(CVE).where(CVE.cve_id.in_(item.advisory_ids)))
+    if cve is None and item.source_record_id and not item.cve_id.startswith("CVE-"):
+        cve = db.scalar(select(CVE).where(CVE.source_record_id == item.source_record_id))
+
+    merged_aliases = list(
+        dict.fromkeys(
+            [
+                x
+                for x in ([item.source_record_id] + list(item.advisory_ids or []))
+                if x and x != item.cve_id
+            ]
+        )
+    )[:30]
+
     if cve is None:
         cve = CVE(
             cve_id=item.cve_id,
@@ -206,6 +269,7 @@ def upsert_normalized_cve(db: Session, item: NormalizedCVE) -> CVE:
             cvss_score=item.cvss_score,
             cvss_version=item.cvss_version,
             cvss_vector=item.cvss_vector,
+            cvss_details_json=item.cvss_details,
             severity=item.severity if item.severity != "UNKNOWN" else severity_from_cvss(item.cvss_score),
             cwe_id=item.cwe_id,
             is_kev=item.is_kev,
@@ -218,47 +282,94 @@ def upsert_normalized_cve(db: Session, item: NormalizedCVE) -> CVE:
             references_json=item.references[:30],
             primary_source_name=item.primary_source_name,
             source_record_id=item.source_record_id,
+            record_status=item.record_status or "ACTIVE",
+            advisory_ids_json=merged_aliases,
+            source_names_json=[item.primary_source_name],
             raw_payload=item.raw_payload,
+            first_seen_at=now_utc,
+            last_seen_at=now_utc,
+            last_ingested_at=now_utc,
         )
         db.add(cve)
         db.flush()
+        outcome = "INSERTED"
     else:
+        changed = False
+        cve.last_seen_at = now_utc
+        if cve.first_seen_at is None:
+            cve.first_seen_at = cve.created_at or now_utc
+
+        # Upgrade placeholder advisory ID (e.g. GHSA-xxxx) to canonical CVE-ID if incoming record carries one
+        if not cve.cve_id.startswith("CVE-") and item.cve_id.startswith("CVE-"):
+            if db.scalar(select(CVE.id).where(CVE.cve_id == item.cve_id)) is None:
+                merged_aliases = list(dict.fromkeys([cve.cve_id] + merged_aliases))[:30]
+                cve.cve_id = item.cve_id
+                changed = True
+
+        existing_sources = list(cve.source_names_json or ([cve.primary_source_name] if cve.primary_source_name else []))
+        if item.primary_source_name not in existing_sources:
+            existing_sources.append(item.primary_source_name)
+            cve.source_names_json = existing_sources
+            changed = True
+        elif cve.source_names_json is None:
+            cve.source_names_json = existing_sources
+
+        existing_aliases = list(cve.advisory_ids_json or [])
+        combined_aliases = list(dict.fromkeys(existing_aliases + merged_aliases))[:30]
+        if combined_aliases != existing_aliases:
+            cve.advisory_ids_json = combined_aliases
+            changed = True
+
+        if item.cvss_details:
+            merged_cvss = dict(cve.cvss_details_json or {})
+            if merged_cvss != {**merged_cvss, **item.cvss_details}:
+                merged_cvss.update(item.cvss_details)
+                cve.cvss_details_json = merged_cvss
+                changed = True
+
+        if item.record_status and item.record_status != "ACTIVE" and item.primary_source_name in ("NVD", cve.primary_source_name):
+            if cve.record_status != item.record_status:
+                cve.record_status = item.record_status
+                changed = True
+
         # Merge richer metadata without wiping existing KEV or CVSS facts
         if item.cvss_score is not None and (cve.cvss_score is None or item.primary_source_name == "NVD"):
-            cve.cvss_score = item.cvss_score
-            cve.cvss_version = item.cvss_version
-            cve.cvss_vector = item.cvss_vector
-            cve.severity = item.severity if item.severity != "UNKNOWN" else severity_from_cvss(item.cvss_score)
+            new_sev = item.severity if item.severity != "UNKNOWN" else severity_from_cvss(item.cvss_score)
+            if cve.cvss_score != item.cvss_score or cve.cvss_version != item.cvss_version or cve.severity != new_sev:
+                cve.cvss_score = item.cvss_score
+                cve.cvss_version = item.cvss_version
+                cve.cvss_vector = item.cvss_vector
+                cve.severity = new_sev
+                changed = True
         if item.severity != "UNKNOWN" and cve.severity == "UNKNOWN":
             cve.severity = item.severity
+            changed = True
         if item.cwe_id and not cve.cwe_id:
             cve.cwe_id = item.cwe_id
-        if item.is_kev:
+            changed = True
+        if item.is_kev and not cve.is_kev:
             cve.is_kev = True
+            changed = True
+        if item.is_kev:
             cve.kev_date_added = item.kev_date_added or cve.kev_date_added
             cve.kev_due_date = item.kev_due_date or cve.kev_due_date
             cve.kev_ransomware_use = item.kev_ransomware_use or cve.kev_ransomware_use
             cve.exploitation_status = "KNOWN_EXPLOITED"
+        if item.published_at and cve.published_at is None:
+            cve.published_at = item.published_at
+            changed = True
         if item.last_modified_at:
-            item_lm = (
-                item.last_modified_at.replace(tzinfo=timezone.utc)
-                if item.last_modified_at.tzinfo is None
-                else item.last_modified_at.astimezone(timezone.utc)
-            )
-            existing_lm = (
-                (
-                    cve.last_modified_at.replace(tzinfo=timezone.utc)
-                    if cve.last_modified_at.tzinfo is None
-                    else cve.last_modified_at.astimezone(timezone.utc)
-                )
-                if cve.last_modified_at is not None
-                else None
-            )
-            if existing_lm is None or item_lm > existing_lm:
+            item_lm = _normalize_utc(item.last_modified_at)
+            existing_lm = _normalize_utc(cve.last_modified_at)
+            if item_lm is not None and (existing_lm is None or item_lm > existing_lm):
                 cve.last_modified_at = item_lm
+                changed = True
         if item.references:
-            merged_refs = list(dict.fromkeys((cve.references_json or []) + item.references))
-            cve.references_json = merged_refs[:30]
+            merged_refs = list(dict.fromkeys((cve.references_json or []) + item.references))[:30]
+            if merged_refs != (cve.references_json or []):
+                cve.references_json = merged_refs
+                changed = True
+        outcome = "UPDATED" if changed else "DEDUPED"
 
     # Merge affected products safely
     existing_keys = {
@@ -274,6 +385,7 @@ def upsert_normalized_cve(db: Session, item: NormalizedCVE) -> CVE:
         )
         for ap in cve.affected_products
     }
+    added_products = 0
     for ap_in in item.affected_products:
         key = (
             ap_in.source_name,
@@ -309,6 +421,17 @@ def upsert_normalized_cve(db: Session, item: NormalizedCVE) -> CVE:
                 raw_fragment=ap_in.raw_fragment,
             )
         )
+        added_products += 1
+    if outcome == "DEDUPED" and added_products > 0:
+        outcome = "UPDATED"
+    if outcome in ("INSERTED", "UPDATED"):
+        cve.last_ingested_at = now_utc
     db.flush()
+    return cve, outcome
+
+
+def upsert_normalized_cve(db: Session, item: NormalizedCVE) -> CVE:
+    """Insert or update a CVE and merge its normalized affected products without duplicates."""
+    cve, _ = upsert_normalized_cve_with_outcome(db, item)
     return cve
 

@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 import logging
 import threading
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 import uuid
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -54,19 +54,39 @@ def execute_monitoring_cycle(trigger_type: str = "SCHEDULED", force_collectors: 
             db.flush()
 
             try:
-                collector_res = run_all_collectors(db, force=force_collectors or trigger_type == "MANUAL")
+                changed_cves: Set[str] = set()
+                collector_res = run_all_collectors(
+                    db,
+                    force=force_collectors or trigger_type == "MANUAL",
+                    out_changed_cves=changed_cves,
+                )
                 cves_fetched = sum(
                     v.get("cves_processed", 0) for v in collector_res.values() if isinstance(v, dict)
                 )
                 errors = {
                     k: v.get("error")
                     for k, v in collector_res.items()
-                    if isinstance(v, dict) and v.get("status") == "ERROR"
+                    if isinstance(v, dict) and v.get("status") in ("ERROR", "DEGRADED")
                 }
 
-                match_stats = run_matching_engine(db)
-                risk_count = run_risk_prioritization(db)
-                alert_stats = process_alerts_and_notifications(db, async_outbox=True)
+                if changed_cves:
+                    match_stats = run_matching_engine(db, cve_ids=sorted(changed_cves))
+                    risk_count = run_risk_prioritization(db)
+                    alert_stats = process_alerts_and_notifications(db, async_outbox=True)
+                elif force_collectors:
+                    match_stats = run_matching_engine(db)
+                    risk_count = run_risk_prioritization(db)
+                    alert_stats = process_alerts_and_notifications(db, async_outbox=True)
+                else:
+                    match_stats = {"evaluated_pairs": 0, "created": 0, "updated": 0}
+                    risk_count = 0
+                    alert_stats = {
+                        "alerts_created": 0,
+                        "alerts_deduped": 0,
+                        "notifications_sent": 0,
+                        "notifications_failed": 0,
+                        "outbox_events_created": 0,
+                    }
 
                 job.cves_fetched = cves_fetched
                 job.matches_evaluated = match_stats["evaluated_pairs"]
@@ -74,11 +94,19 @@ def execute_monitoring_cycle(trigger_type: str = "SCHEDULED", force_collectors: 
                 job.notifications_sent = alert_stats["notifications_sent"]
                 job.details_json = {
                     "collectors": collector_res,
+                    "changed_cves_count": len(changed_cves),
                     "matching": match_stats,
                     "risk_assessments_updated": risk_count,
                     "alerts": alert_stats,
                 }
-                if errors and len(errors) == len(collector_res):
+                active_collector_count = sum(
+                    1
+                    for v in collector_res.values()
+                    if isinstance(v, dict) and v.get("status") != "SKIPPED_NOT_DUE"
+                )
+                if errors and active_collector_count > 0 and len(errors) == active_collector_count and all(
+                    collector_res[k].get("status") == "ERROR" for k in errors
+                ):
                     job.status = "FAILED"
                     job.error_summary = "; ".join(f"{k}: {v}" for k, v in errors.items())
                 elif errors:

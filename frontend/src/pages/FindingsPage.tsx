@@ -21,8 +21,12 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
   const [search, setSearch] = useState('');
 
   // CVE filters & detail
+  const [packageFilter, setPackageFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
+  const [minCvss, setMinCvss] = useState('');
+  const [publishedFrom, setPublishedFrom] = useState('');
+  const [modifiedFrom, setModifiedFrom] = useState('');
   const [kevOnlyCve, setKevOnlyCve] = useState(false);
   const [cveDetail, setCveDetail] = useState<any | null>(null);
 
@@ -47,8 +51,12 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
       if (mode === 'cves') {
         const p = new URLSearchParams({ page: String(page), page_size: '40' });
         if (search) p.set('search', search);
+        if (packageFilter) p.set('package', packageFilter);
         if (severityFilter) p.set('severity', severityFilter);
         if (sourceFilter) p.set('source', sourceFilter);
+        if (minCvss) p.set('min_cvss', minCvss);
+        if (publishedFrom) p.set('published_from', publishedFrom);
+        if (modifiedFrom) p.set('modified_from', modifiedFrom);
         if (kevOnlyCve) p.set('kev_only', 'true');
         const res = await apiFetch(`/cves?${p.toString()}`);
         setItems(res.items);
@@ -75,11 +83,11 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
     setSelectedEvidence(null);
     setCveDetail(null);
     setPage(1);
-  }, [mode, findingTab, severityFilter, sourceFilter, kevOnlyCve, priorityFilter]);
+  }, [mode, findingTab, severityFilter, sourceFilter, minCvss, publishedFrom, modifiedFrom, kevOnlyCve, priorityFilter]);
 
   useEffect(() => {
     load().catch(() => {});
-  }, [mode, page, findingTab, severityFilter, sourceFilter, kevOnlyCve, priorityFilter]);
+  }, [mode, page, findingTab, severityFilter, sourceFilter, minCvss, publishedFrom, modifiedFrom, kevOnlyCve, priorityFilter]);
 
   const openCveDetail = async (cveId: string) => {
     try {
@@ -111,6 +119,18 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
             />
             {mode === 'cves' ? (
               <>
+                <input
+                  placeholder="Package / product..."
+                  value={packageFilter}
+                  onChange={(e) => setPackageFilter(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      if (page === 1) load();
+                      else setPage(1);
+                    }
+                  }}
+                  style={{ width: 145 }}
+                />
                 <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)}>
                   <option value="">All Severities</option>
                   <option value="CRITICAL">CRITICAL</option>
@@ -129,6 +149,24 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                   <option value="OSV">OSV</option>
                   <option value="MSRC">MSRC</option>
                 </select>
+                <select value={minCvss} onChange={(e) => setMinCvss(e.target.value)} title="Minimum CVSS">
+                  <option value="">Any CVSS</option>
+                  <option value="9">CVSS ≥ 9.0</option>
+                  <option value="7">CVSS ≥ 7.0</option>
+                  <option value="4">CVSS ≥ 4.0</option>
+                </select>
+                <input
+                  type="date"
+                  value={publishedFrom}
+                  onChange={(e) => setPublishedFrom(e.target.value)}
+                  title="Published From"
+                />
+                <input
+                  type="date"
+                  value={modifiedFrom}
+                  onChange={(e) => setModifiedFrom(e.target.value)}
+                  title="Last Modified From"
+                />
                 <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
                   <input type="checkbox" checked={kevOnlyCve} onChange={(e) => setKevOnlyCve(e.target.checked)} />
                   KEV Only
@@ -291,10 +329,21 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
           </div>
           <p style={{ fontSize: 13 }}>{cveDetail.description || cveDetail.title}</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-            <div><strong>Severity:</strong> {cveDetail.severity} | <strong>CVSS:</strong> {cveDetail.cvss_score ?? 'N/A'} ({cveDetail.cvss_vector || 'N/A'})</div>
+            <div><strong>Status:</strong> {cveDetail.record_status || 'ACTIVE'} | <strong>Severity:</strong> {cveDetail.severity} | <strong>CVSS:</strong> {cveDetail.cvss_score ?? 'N/A'} ({cveDetail.cvss_vector || 'N/A'})</div>
             <div><strong>CWE:</strong> {cveDetail.cwe_id || 'N/A'} | <strong>EPSS:</strong> {cveDetail.epss_score ?? 'N/A'}</div>
-            <div><strong>CISA KEV:</strong> {cveDetail.is_kev ? `Yes (Due: ${cveDetail.kev_due_date || 'N/A'})` : 'No'}</div>
-            <div><strong>Source:</strong> {cveDetail.primary_source_name}</div>
+            <div><strong>CISA KEV:</strong> {cveDetail.is_kev ? `Yes (Added: ${cveDetail.kev_date_added || 'N/A'} | Due: ${cveDetail.kev_due_date || 'N/A'})` : 'No'}</div>
+            <div><strong>Sources:</strong> {(cveDetail.source_names || [cveDetail.primary_source_name]).join(', ')}</div>
+            {cveDetail.advisory_ids?.length > 0 && (
+              <div><strong>Advisory IDs:</strong> {cveDetail.advisory_ids.join(', ')}</div>
+            )}
+            <div>
+              <strong>Published:</strong> {cveDetail.published_at ? new Date(cveDetail.published_at).toLocaleString() : 'N/A'} |{' '}
+              <strong>Modified:</strong> {cveDetail.last_modified_at ? new Date(cveDetail.last_modified_at).toLocaleString() : 'N/A'}
+            </div>
+            <div>
+              <strong>First Seen:</strong> {cveDetail.first_seen_at ? new Date(cveDetail.first_seen_at).toLocaleString() : 'N/A'} |{' '}
+              <strong>Last Ingested:</strong> {cveDetail.last_ingested_at ? new Date(cveDetail.last_ingested_at).toLocaleString() : 'N/A'}
+            </div>
           </div>
           {cveDetail.affected_products?.length > 0 && (
             <div style={{ marginTop: 12 }}>

@@ -1,8 +1,8 @@
 """Ubuntu Security Notices / CVE API & Debian Security Tracker Collectors."""
 
-from typing import List
+import json
+from typing import Callable, List, Optional
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.collectors.base import (
@@ -12,8 +12,8 @@ from app.collectors.base import (
     NormalizedCVE,
     parse_iso_datetime,
 )
+from app.core.config import get_settings
 from app.models.cve import VulnerabilitySource
-from app.models.inventory import Technology
 
 
 class UbuntuSecurityCollector(BaseCollector):
@@ -22,45 +22,98 @@ class UbuntuSecurityCollector(BaseCollector):
     base_url = "https://ubuntu.com/security/cves.json"
 
     def collect(self, db: Session, source: VulnerabilitySource) -> CollectorResult:
-        collected: List[NormalizedCVE] = []
+        return self.collect_batches(db, source, batch_cb=None)
+
+    def collect_batches(
+        self,
+        db: Session,
+        source: VulnerabilitySource,
+        batch_cb: Optional[Callable[[CollectorResult], None]] = None,
+    ) -> CollectorResult:
+        settings = get_settings()
+        offset = 0
+        if source.backfill_cursor and source.backfill_status in ("IN_PROGRESS", "PARTIAL"):
+            try:
+                offset = max(0, int(json.loads(source.backfill_cursor).get("offset", 0)))
+            except (ValueError, TypeError):
+                offset = 0
+
+        limit = 20
+        max_pages = 3 if self._external_client is not None else max(5, settings.BACKFILL_MAX_PAGES_PER_CYCLE * 2)
+        legacy_all: List[NormalizedCVE] = []
         new_etag = source.etag
         new_lm = source.last_modified_header
+        total_reported: Optional[int] = None
+        total_processed = 0
+        completed = False
 
-        for offset in (0, 20, 40):
+        for page_idx in range(max_pages):
             resp, err = self.request_with_retry(
                 "GET",
                 self.base_url,
-                params={"limit": 20, "offset": offset},
-                etag=source.etag if offset == 0 else None,
-                last_modified=source.last_modified_header if offset == 0 else None,
+                params={"limit": limit, "offset": offset},
+                etag=source.etag if offset == 0 and page_idx == 0 else None,
+                last_modified=source.last_modified_header if offset == 0 and page_idx == 0 else None,
+                timeout=self.large_feed_timeout,
             )
             if err or resp is None:
-                if offset == 0:
-                    return CollectorResult(source_name=self.source_name, status="ERROR", error_message=err)
-                break
+                if total_processed > 0:
+                    return CollectorResult(
+                        source_name=self.source_name,
+                        status="DEGRADED",
+                        cves=[] if batch_cb is not None else legacy_all,
+                        error_message=err,
+                        total_reported=total_reported,
+                        pagination_completed=False,
+                        backfill_status="PARTIAL",
+                        backfill_cursor=json.dumps({"offset": offset}),
+                        backfill_processed=offset,
+                        backfill_total=total_reported,
+                    )
+                return CollectorResult(source_name=self.source_name, status="ERROR", error_message=err)
             if resp.status_code == 304:
-                return CollectorResult(source_name=self.source_name, status="NOT_MODIFIED")
+                return CollectorResult(
+                    source_name=self.source_name,
+                    status="NOT_MODIFIED",
+                    pagination_completed=True,
+                    backfill_status="COMPLETED",
+                )
 
             if offset == 0:
-                new_etag = resp.headers.get("ETag")
-                new_lm = resp.headers.get("Last-Modified")
+                new_etag = resp.headers.get("ETag") or new_etag
+                new_lm = resp.headers.get("Last-Modified") or new_lm
 
-            data = resp.json()
-            cves_raw = data.get("cves", [])
+            data, jerr = self.parse_json_safe(resp)
+            if jerr or not isinstance(data, dict):
+                return CollectorResult(
+                    source_name=self.source_name,
+                    status="DEGRADED" if total_processed > 0 else "ERROR",
+                    cves=[] if batch_cb is not None else legacy_all,
+                    error_message=jerr or "Malformed Ubuntu security JSON",
+                    pagination_completed=False,
+                )
+
+            total_reported = data.get("total_results") or total_reported
+            cves_raw = data.get("cves", []) or []
             if not cves_raw:
+                completed = True
                 break
+
+            page_cves: List[NormalizedCVE] = []
+            skipped = 0
             for item in cves_raw:
                 cve_id = item.get("id")
                 if not cve_id or not cve_id.startswith("CVE-"):
+                    skipped += 1
                     continue
                 desc = item.get("description") or item.get("ubuntu_description") or cve_id
                 prio = (item.get("priority") or "unknown").upper()
                 sev_map = {"CRITICAL": "CRITICAL", "HIGH": "HIGH", "MEDIUM": "MEDIUM", "LOW": "LOW", "NEGLIGIBLE": "LOW"}
 
                 affected: List[NormalizedAffectedProduct] = []
-                for pkg in item.get("packages", []):
+                for pkg in item.get("packages", []) or []:
                     pkg_name = pkg.get("name", "UNKNOWN")
-                    for st in pkg.get("statuses", []):
+                    for st in pkg.get("statuses", []) or []:
                         rel = st.get("release_codename")
                         status = (st.get("status") or "").lower()
                         pocket_ver = st.get("description") or None
@@ -69,7 +122,7 @@ class UbuntuSecurityCollector(BaseCollector):
                         if status == "released":
                             aff_status = "FIXED"
                             fixed_ver = pocket_ver
-                        elif status in ("not-affected", "ignored", "DNE"):
+                        elif status in ("not-affected", "ignored", "dne"):
                             aff_status = "NOT_AFFECTED"
                         affected.append(
                             NormalizedAffectedProduct(
@@ -85,7 +138,7 @@ class UbuntuSecurityCollector(BaseCollector):
                             )
                         )
 
-                collected.append(
+                page_cves.append(
                     NormalizedCVE(
                         cve_id=cve_id,
                         title=desc[:200],
@@ -103,12 +156,44 @@ class UbuntuSecurityCollector(BaseCollector):
                     )
                 )
 
+            offset += len(cves_raw)
+            total_processed += len(page_cves)
+            completed = (total_reported is not None and offset >= total_reported) or len(cves_raw) < limit
+            # Bound incremental catchup cleanly once recent/backfill target is satisfied
+            next_cursor = json.dumps({"offset": 0 if completed else offset})
+            if batch_cb is not None and page_cves:
+                batch_cb(
+                    CollectorResult(
+                        source_name=self.source_name,
+                        status="HEALTHY",
+                        cves=page_cves,
+                        skipped_count=skipped,
+                        total_reported=total_reported,
+                        pagination_completed=completed,
+                        backfill_status="COMPLETED" if completed else "IN_PROGRESS",
+                        backfill_cursor=next_cursor,
+                        backfill_processed=offset,
+                        backfill_total=total_reported,
+                    )
+                )
+            else:
+                legacy_all.extend(page_cves)
+
+            if completed:
+                break
+
         return CollectorResult(
             source_name=self.source_name,
             status="HEALTHY",
-            cves=collected,
+            cves=[] if batch_cb is not None else legacy_all,
             new_etag=new_etag,
             new_last_modified=new_lm,
+            total_reported=total_reported,
+            pagination_completed=completed,
+            backfill_status="COMPLETED" if completed else "IN_PROGRESS",
+            backfill_cursor=json.dumps({"offset": 0 if completed else offset}),
+            backfill_processed=offset,
+            backfill_total=total_reported,
         )
 
 
@@ -118,31 +203,62 @@ class DebianSecurityCollector(BaseCollector):
     base_url = "https://security-tracker.debian.org/tracker/data/json"
 
     def collect(self, db: Session, source: VulnerabilitySource) -> CollectorResult:
-        # Use conditional GET (ETag / Last-Modified) because tracker JSON is large
+        return self.collect_batches(db, source, batch_cb=None)
+
+    def collect_batches(
+        self,
+        db: Session,
+        source: VulnerabilitySource,
+        batch_cb: Optional[Callable[[CollectorResult], None]] = None,
+    ) -> CollectorResult:
+        settings = get_settings()
+        in_backfill = source.backfill_status in ("IN_PROGRESS", "PARTIAL")
         resp, err = self.request_with_retry(
             "GET",
             self.base_url,
-            etag=source.etag,
-            last_modified=source.last_modified_header,
+            etag=source.etag if not in_backfill else None,
+            last_modified=source.last_modified_header if not in_backfill else None,
+            timeout=max(self.large_feed_timeout, 90),
+            max_bytes=120 * 1024 * 1024,
         )
         if err or resp is None:
             return CollectorResult(source_name=self.source_name, status="ERROR", error_message=err)
         if resp.status_code == 304:
-            return CollectorResult(source_name=self.source_name, status="NOT_MODIFIED")
+            return CollectorResult(
+                source_name=self.source_name,
+                status="NOT_MODIFIED",
+                pagination_completed=True,
+                backfill_status="COMPLETED",
+            )
 
-        # Index only packages present in our active inventory to avoid storing 50,000 unrelated packages
-        inv_names = {
-            (t.source_package_name or t.normalized_name)
-            for t in db.scalars(select(Technology).where(Technology.active_in_latest_import == True)).all()  # noqa: E712
-        }
-        tracker = resp.json()
-        collected: List[NormalizedCVE] = []
+        tracker, jerr = self.parse_json_safe(resp)
+        if jerr or not isinstance(tracker, dict):
+            return CollectorResult(source_name=self.source_name, status="ERROR", error_message=jerr or "Malformed Debian JSON")
 
-        for pkg_name, cve_dict in tracker.items():
-            if pkg_name not in inv_names or not isinstance(cve_dict, dict):
+        pkg_names = sorted(tracker.keys())
+        start_pkg_idx = 0
+        if in_backfill and source.backfill_cursor:
+            try:
+                start_pkg_idx = max(0, int(json.loads(source.backfill_cursor).get("pkg_idx", 0)))
+            except (ValueError, TypeError):
+                start_pkg_idx = 0
+
+        # Store public CVEs across ALL Debian packages (NOT limited to inventory), bounded safely per cycle
+        max_cves_per_cycle = 250 if self._external_client is not None else max(600, settings.BACKFILL_MAX_PAGES_PER_CYCLE * 200)
+        batch_size = 200
+        batch: List[NormalizedCVE] = []
+        legacy_all: List[NormalizedCVE] = []
+        processed_count = 0
+        next_pkg_idx = start_pkg_idx
+
+        for idx in range(start_pkg_idx, len(pkg_names)):
+            pkg_name = pkg_names[idx]
+            cve_dict = tracker.get(pkg_name)
+            next_pkg_idx = idx + 1
+            if not isinstance(cve_dict, dict):
                 continue
-            for cve_id, details in list(cve_dict.items())[:20]:
-                if not cve_id.startswith("CVE-"):
+            for cve_id, details in cve_dict.items():
+                if not str(cve_id).startswith("CVE-") or not isinstance(details, dict):
                     continue
                 desc = details.get("description") or f"Debian advisory for {pkg_name} ({cve_id})"
                 affected: List[NormalizedAffectedProduct] = []
@@ -163,23 +279,67 @@ class DebianSecurityCollector(BaseCollector):
                             affected_status=aff_status,
                         )
                     )
-                collected.append(
-                    NormalizedCVE(
-                        cve_id=cve_id,
-                        title=desc[:200],
-                        description=desc,
-                        primary_source_name="DEBIAN_TRACKER",
-                        source_record_id=f"{pkg_name}:{cve_id}",
-                        references=[f"https://security-tracker.debian.org/tracker/{cve_id}"],
-                        affected_products=affected,
-                    )
+                item = NormalizedCVE(
+                    cve_id=cve_id,
+                    title=desc[:200],
+                    description=desc,
+                    primary_source_name="DEBIAN_TRACKER",
+                    source_record_id=f"{pkg_name}:{cve_id}",
+                    references=[f"https://security-tracker.debian.org/tracker/{cve_id}"],
+                    affected_products=affected,
                 )
+                processed_count += 1
+                if batch_cb is not None:
+                    batch.append(item)
+                    if len(batch) >= batch_size:
+                        batch_cb(
+                            CollectorResult(
+                                source_name=self.source_name,
+                                status="HEALTHY",
+                                cves=batch,
+                                total_reported=len(pkg_names),
+                                pagination_completed=False,
+                                backfill_status="IN_PROGRESS",
+                                backfill_cursor=json.dumps({"pkg_idx": next_pkg_idx}),
+                                backfill_processed=next_pkg_idx,
+                                backfill_total=len(pkg_names),
+                            )
+                        )
+                        batch = []
+                else:
+                    legacy_all.append(item)
+
+            if processed_count >= max_cves_per_cycle:
+                break
+
+        completed = next_pkg_idx >= len(pkg_names)
+        if batch_cb is not None and batch:
+            batch_cb(
+                CollectorResult(
+                    source_name=self.source_name,
+                    status="HEALTHY",
+                    cves=batch,
+                    total_reported=len(pkg_names),
+                    pagination_completed=completed,
+                    backfill_status="COMPLETED" if completed else "IN_PROGRESS",
+                    backfill_cursor=json.dumps({"pkg_idx": 0 if completed else next_pkg_idx}),
+                    backfill_processed=next_pkg_idx,
+                    backfill_total=len(pkg_names),
+                )
+            )
 
         return CollectorResult(
             source_name=self.source_name,
             status="HEALTHY",
-            cves=collected[:200],
-            new_etag=resp.headers.get("ETag"),
-            new_last_modified=resp.headers.get("Last-Modified"),
+            cves=[] if batch_cb is not None else legacy_all,
+            new_etag=resp.headers.get("ETag") if completed else None,
+            new_last_modified=resp.headers.get("Last-Modified") if completed else None,
+            total_reported=len(pkg_names),
+            pagination_completed=completed,
+            backfill_status="COMPLETED" if completed else "IN_PROGRESS",
+            backfill_cursor=json.dumps({"pkg_idx": 0 if completed else next_pkg_idx}),
+            backfill_processed=next_pkg_idx,
+            backfill_total=len(pkg_names),
         )
+
 

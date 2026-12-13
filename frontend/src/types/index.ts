@@ -38,6 +38,8 @@ export interface OverviewData {
     total_inventory_entries: number;
     unique_normalized_packages: number;
     cves_collected: number;
+    cve_records_count?: number;
+    advisory_records_count?: number;
     kev_catalog_count: number;
     total_matched_findings: number;
     potential_matches: number;
@@ -53,6 +55,7 @@ export interface OverviewData {
     pending_investigations: number;
     notifications_sent: number;
     failed_notifications: number;
+    source_sync_failures?: number;
     last_successful_sync: string | null;
     last_inventory_update: string | null;
   };
@@ -76,6 +79,16 @@ export interface OverviewData {
     display_name: string;
     status: string;
     last_successful_sync: string | null;
+    last_attempted_sync?: string | null;
+    next_sync_at?: string | null;
     records_collected: number;
+    retrieved_count?: number;
+    inserted_count?: number;
+    updated_count?: number;
+    failed_count?: number;
+    backfill_status?: string;
+    backfill_processed?: number;
+    backfill_total?: number | null;
+    last_error?: string | null;
   }[];
 }

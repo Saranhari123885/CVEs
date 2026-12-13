@@ -338,13 +338,26 @@ def run_matching_engine(db: Session, cve_ids: Optional[List[str]] = None) -> Dic
             if k and k not in GENERIC_STOPWORDS and k != "unknown":
                 token_index.setdefault(k, []).append(t)
 
+    existing_stmt = select(TechnologyCVEMatch)
+    if cve_ids:
+        target_pks = [c.id for c in cves]
+        existing_stmt = existing_stmt.where(TechnologyCVEMatch.cve_pk.in_(target_pks or [-1]))
     existing_matches = {
         (m.technology_id, m.cve_pk): m
-        for m in db.scalars(select(TechnologyCVEMatch)).all()
+        for m in db.scalars(existing_stmt).all()
     }
 
     stats = {"evaluated_pairs": 0, "created": 0, "updated": 0}
     for cve in cves:
+        if (getattr(cve, "record_status", "ACTIVE") or "ACTIVE").upper() in ("REJECTED", "WITHDRAWN"):
+            for (_tid, cid), m in existing_matches.items():
+                if cid == cve.id and m.match_classification != "NOT_AFFECTED":
+                    m.match_classification = "NOT_AFFECTED"
+                    m.version_verification_status = f"CVE_{cve.record_status.upper()}"
+                    m.rationale = f"CVE record is marked {cve.record_status}; package cleared."
+                    stats["updated"] += 1
+            continue
+
         candidate_techs: Dict[int, Technology] = {}
         for ap in cve.affected_products:
             for tok in ((ap.package_name or "").lower(), (ap.product or "").lower()):

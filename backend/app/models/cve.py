@@ -38,12 +38,27 @@ class VulnerabilitySource(Base):
     )  # IDLE, SYNCING, HEALTHY, DEGRADED, ERROR
     last_successful_sync: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_attempted_sync: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_cursor: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     etag: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     last_modified_header: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     records_collected: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_reported: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    retrieved_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    inserted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duplicate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pagination_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    backfill_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="NOT_STARTED"
+    )  # NOT_STARTED, IN_PROGRESS, PARTIAL, COMPLETED
+    backfill_cursor: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    backfill_processed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    backfill_total: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -80,7 +95,16 @@ class CVE(Base):
 
     primary_source_name: Mapped[str] = mapped_column(String(64), nullable=False, default="NVD")
     source_record_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    record_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="ACTIVE", index=True
+    )  # ACTIVE, REJECTED, WITHDRAWN
+    advisory_ids_json: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    source_names_json: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    cvss_details_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     raw_payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    first_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
+    last_ingested_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
