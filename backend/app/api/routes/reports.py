@@ -30,7 +30,7 @@ def download_report(
     try:
         content, media_type, filename = generate_report_bytes(db, report_type, fmt)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     record_audit_log(
         db,

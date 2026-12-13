@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Plus, RefreshCw, UserCheck, UserX } from 'lucide-react';
 import { apiFetch, getSavedUser, hasPermission } from '../api/client';
 import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
@@ -23,6 +23,7 @@ export const UsersPage: React.FC = () => {
 
   // Filters
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -84,12 +85,12 @@ export const UsersPage: React.FC = () => {
   const [resetMode, setResetMode] = useState<'TEMP_PASSWORD' | 'SETUP_LINK'>('TEMP_PASSWORD');
   const [customResetPwd, setCustomResetPwd] = useState('');
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setErrMsg('');
     try {
       const p = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
-      if (search.trim()) p.set('search', search.trim());
+      if (appliedSearch.trim()) p.set('search', appliedSearch.trim());
       if (roleFilter) p.set('role', roleFilter);
       if (deptFilter) p.set('department', deptFilter);
       if (statusFilter) p.set('account_status', statusFilter);
@@ -103,21 +104,29 @@ export const UsersPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [appliedSearch, deptFilter, page, roleFilter, statusFilter]);
 
-  const loadRoles = async () => {
+  const loadRoles = useCallback(async () => {
     try {
       const res = await apiFetch('/roles');
       setRoles(res.roles || []);
     } catch {
       // Optional if caller lacks roles.view
     }
-  };
+  }, []);
 
   useEffect(() => {
-    load();
-    loadRoles();
-  }, [page, roleFilter, deptFilter, statusFilter]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void load();
+        void loadRoles();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [load, loadRoles]);
 
   const openDetail = async (userId: number) => {
     setErrMsg('');
@@ -548,8 +557,11 @@ export const UsersPage: React.FC = () => {
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    if (page === 1) load();
-                    else setPage(1);
+                    if (page === 1 && appliedSearch === search) load();
+                    else {
+                      setAppliedSearch(search);
+                      setPage(1);
+                    }
                   }
                 }}
               />
@@ -568,7 +580,7 @@ export const UsersPage: React.FC = () => {
                 <option value="SUSPENDED">SUSPENDED</option>
                 <option value="DEACTIVATED">DEACTIVATED</option>
               </select>
-              <button type="button" className="btn-secondary" aria-label="Refresh employee list" onClick={() => { if (page === 1) load(); else setPage(1); }}><RefreshCw size={14} /></button>
+              <button type="button" className="btn-secondary" aria-label="Refresh employee list" onClick={() => { if (page === 1 && appliedSearch === search) load(); else { setAppliedSearch(search); setPage(1); } }}><RefreshCw size={14} /></button>
               {canCreate && (
                 <button type="button" className="btn" onClick={() => setCreateOpen(!createOpen)}>
                   <Plus size={14} /> Create Employee

@@ -11,6 +11,7 @@ from app.collectors.base import NormalizedAffectedProduct, NormalizedCVE, upsert
 from app.collectors.debian_ubuntu import DebianSecurityCollector
 from app.collectors.manager import ensure_sources_seeded, run_all_collectors
 from app.collectors.nvd import NVDCollector
+from app.collectors.osv import OSVCollector
 from app.collectors.redhat_ghsa import GitHubAdvisoryCollector
 from app.matching.engine import run_matching_engine
 from app.models.alerts import Alert
@@ -379,3 +380,71 @@ def test_e2e_4_scenarios_unmatched_matched_duplicate_and_source_failure(client, 
         assert ov.json()["metrics"]["source_sync_failures"] == 1
     finally:
         set_application_live(False)
+
+
+def test_osv_large_archive_falls_back_to_modified_csv_without_excluding_npm_or_maven(db_session, monkeypatch):
+    """Oversized OSV bulk archives (>80MB such as npm) fall back to modified_id.csv + JSON without errors."""
+    import io
+    import zipfile
+
+    ensure_sources_seeded(db_session)
+    src = db_session.scalar(select(VulnerabilitySource).where(VulnerabilitySource.name == "OSV"))
+    assert src is not None
+    src.backfill_cursor = "TEST_ALL"
+    db_session.commit()
+
+    monkeypatch.setenv("OSV_BULK_ECOSYSTEMS", "npm,Maven")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr(
+            "GHSA-mvn-1.json",
+            json.dumps(
+                {
+                    "id": "GHSA-mvn-1",
+                    "aliases": ["CVE-2026-99101"],
+                    "summary": "Maven package flaw",
+                    "published": "2026-12-12T00:00:00Z",
+                    "modified": "2026-12-12T01:00:00Z",
+                    "affected": [{"package": {"name": "com.example:lib", "ecosystem": "Maven"}, "ranges": [{"events": [{"introduced": "1.0"}, {"fixed": "1.2"}]}]}],
+                }
+            ),
+        )
+    maven_zip_bytes = zip_buf.getvalue()
+
+    def osv_handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if request.method == "HEAD" and u.endswith("/npm/all.zip"):
+            return httpx.Response(200, headers={"Content-Length": str(224 * 1024 * 1024)})
+        if request.method == "HEAD" and u.endswith("/Maven/all.zip"):
+            return httpx.Response(200, headers={"Content-Length": str(len(maven_zip_bytes))})
+        if u.endswith("/npm/modified_id.csv"):
+            return httpx.Response(200, text="2026-12-12T02:00:00Z,GHSA-npm-1\n", headers={"ETag": '"npm-csv-1"'})
+        if u.endswith("/npm/GHSA-npm-1.json"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "GHSA-npm-1",
+                    "aliases": ["CVE-2026-99102"],
+                    "summary": "npm package flaw",
+                    "published": "2026-12-12T02:00:00Z",
+                    "modified": "2026-12-12T02:00:00Z",
+                    "affected": [{"package": {"name": "lodash", "ecosystem": "npm"}, "ranges": [{"events": [{"introduced": "0"}, {"fixed": "4.17.22"}]}]}],
+                },
+            )
+        if u.endswith("/Maven/all.zip"):
+            return httpx.Response(200, content=maven_zip_bytes, headers={"ETag": '"mvn-zip-1"'})
+        return httpx.Response(404)
+
+    try:
+        col = OSVCollector(client=httpx.Client(transport=httpx.MockTransport(osv_handler)))
+        res = run_all_collectors(db_session, only_sources=["OSV"], collectors_override=[col], force=True)
+        assert res["OSV"]["status"] == "HEALTHY"
+        assert res["OSV"]["inserted"] == 2
+        assert db_session.scalar(select(CVE).where(CVE.cve_id == "CVE-2026-99101")) is not None
+        assert db_session.scalar(select(CVE).where(CVE.cve_id == "CVE-2026-99102")) is not None
+    finally:
+        get_settings.cache_clear()

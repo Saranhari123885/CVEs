@@ -117,11 +117,11 @@ def get_current_user_allow_pwd_change(
         jti = payload.get("jti")
         if not username:
             raise ValueError("Missing subject")
-    except (jwt.PyJWTError, ValueError):
+    except (jwt.PyJWTError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired authentication token.",
-        )
+        ) from exc
 
     user = db.scalar(select(User).where(User.username == username))
     if user is None:

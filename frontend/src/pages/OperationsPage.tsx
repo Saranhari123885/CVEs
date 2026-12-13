@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, downloadCsv, hasPermission } from '../api/client';
 import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 
@@ -26,7 +26,7 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
   const [metaVerifyResult, setMetaVerifyResult] = useState<any>(null);
   const [syncing, setSyncing] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       if (mode === 'monitoring') setJobsData(await apiFetch('/monitoring/jobs'));
       if (mode === 'sources') setSources(await apiFetch('/monitoring/sources'));
@@ -53,12 +53,17 @@ export const OperationsPage: React.FC<Props> = ({ mode }) => {
     } catch (err: any) {
       setStatusMsg(err.message || 'Failed to load data.');
     }
-  };
+  }, [mode]);
 
   useEffect(() => {
-    setStatusMsg('');
-    load();
-  }, [mode]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return load();
+    });
+    return () => {
+      active = false;
+    };
+  }, [load]);
 
   const handleManualSync = async () => {
     setSyncing(true);

@@ -1,7 +1,7 @@
 """initial_schema
 
 Revision ID: 0cd27d4a5012
-Revises: 
+Revises:
 Create Date: 2026-12-06 16:02:40.745572
 """
 

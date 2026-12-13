@@ -732,5 +732,5 @@ def legacy_update_user(
     try:
         req_model = EmployeeUpdateRequest(**payload)
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors())
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
     return update_employee(user_id=user_id, payload=req_model, request=request, current_user=current_user, db=db)

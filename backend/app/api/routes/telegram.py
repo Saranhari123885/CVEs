@@ -447,9 +447,9 @@ def register_telegram_recipient(
     db.add(rec)
     try:
         db.flush()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="This Telegram chat ID is already registered.")
+        raise HTTPException(status_code=409, detail="This Telegram chat ID is already registered.") from exc
 
     record_audit_log(
         db,

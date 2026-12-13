@@ -515,10 +515,14 @@ def format_telegram_test_message(
         f"- Generated At: {_fmt(ts_str)}",
         f"- Test ID: {_code(ref_id)}",
         f"- Initiated By: {_fmt(requested_by)}",
+    ]
+    if is_valid_dashboard_url(dashboard_url):
+        lines.append(f"- Dashboard: {_fmt(dashboard_url.strip())}")
+    lines.extend([
         "",
         "This is a test notification only.",
         "No actual vulnerability was detected.",
-    ]
+    ])
     return "\n".join(lines)
 
 

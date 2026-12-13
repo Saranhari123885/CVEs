@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, downloadCsv, hasPermission } from '../api/client';
 
 export const InventoryPage: React.FC = () => {
@@ -6,6 +6,7 @@ export const InventoryPage: React.FC = () => {
   const [imports, setImports] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [category, setCategory] = useState('');
   const [versionStatus, setVersionStatus] = useState('');
   const [sortBy, setSortBy] = useState('original_name');
@@ -19,7 +20,7 @@ export const InventoryPage: React.FC = () => {
   const [errMsg, setErrMsg] = useState('');
   const [selectedPkg, setSelectedPkg] = useState<any | null>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setErrMsg('');
     try {
@@ -29,7 +30,7 @@ export const InventoryPage: React.FC = () => {
         sort_by: sortBy,
         sort_dir: sortDir,
       });
-      if (search) params.set('search', search);
+      if (appliedSearch) params.set('search', appliedSearch);
       if (category) params.set('category', category);
       if (versionStatus) params.set('version_status', versionStatus);
       const [res, imps] = await Promise.all([
@@ -44,15 +45,21 @@ export const InventoryPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [appliedSearch, category, page, sortBy, sortDir, versionStatus]);
 
   useEffect(() => {
     apiFetch('/inventory/categories').then(setCategories).catch(() => {});
   }, []);
 
   useEffect(() => {
-    load();
-  }, [page, category, versionStatus, sortBy, sortDir]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return load();
+    });
+    return () => {
+      active = false;
+    };
+  }, [load]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -88,8 +95,11 @@ export const InventoryPage: React.FC = () => {
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    if (page === 1) load();
-                    else setPage(1);
+                    if (page === 1 && appliedSearch === search) load();
+                    else {
+                      setAppliedSearch(search);
+                      setPage(1);
+                    }
                   }
                 }}
               />
@@ -114,7 +124,7 @@ export const InventoryPage: React.FC = () => {
               <button type="button" className="btn-secondary" onClick={() => setSortDir(sortDir === 'asc' ? 'desc' : 'asc')}>
                 {sortDir === 'asc' ? 'Asc' : 'Desc'}
               </button>
-              <button type="button" className="btn-secondary" onClick={() => { if (page === 1) load(); else setPage(1); }}>Search</button>
+              <button type="button" className="btn-secondary" onClick={() => { if (page === 1 && appliedSearch === search) load(); else { setAppliedSearch(search); setPage(1); } }}>Search</button>
               <button type="button" className="btn-secondary" onClick={() => downloadCsv('/inventory/export.csv', 'techstack_inventory.csv').catch((err: any) => setErrMsg(err.message || 'Export failed'))}>Export CSV</button>
               {hasPermission('inventory.manage') && (
                 <>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, hasPermission } from '../api/client';
 import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 
@@ -25,7 +25,7 @@ export const TelegramPage: React.FC = () => {
   const [linkTokenInput, setLinkTokenInput] = useState('');
   const [chatIdInput, setChatIdInput] = useState('');
   const [fullNameInput, setFullNameInput] = useState('');
-  const [roleTitleInput, setRoleTitleInput] = useState('Security Analyst');
+  const roleTitleInput = 'Security Analyst';
   const [minPriorityInput, setMinPriorityInput] = useState('P2');
 
   // Test notification state
@@ -44,7 +44,7 @@ export const TelegramPage: React.FC = () => {
     notify_resolved: false,
   });
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     const [st, hist, myReg, tokRes] = await Promise.all([
       apiFetch<any>('/telegram/status'),
       apiFetch<any>(`/telegram/history${historyFilter ? `?status=${encodeURIComponent(historyFilter)}` : ''}`),
@@ -73,15 +73,25 @@ export const TelegramPage: React.FC = () => {
       const items = recRes.items || [];
       setRecipients(items);
       const firstApproved = items.find((r: any) => r.status === 'APPROVED' && r.is_active);
-      if (!selectedRecipientId && firstApproved) {
-        setSelectedRecipientId(String(firstApproved.id));
+      if (firstApproved) {
+        setSelectedRecipientId((prev) => prev || String(firstApproved.id));
       }
     }
-  };
+  }, [historyFilter, isAdmin, recipientFilter]);
 
   useEffect(() => {
-    loadAll().catch((e: any) => setErrMsg(e.message || 'Failed to load Telegram dashboard'));
-  }, [historyFilter, recipientFilter]);
+    let active = true;
+    void Promise.resolve()
+      .then(() => {
+        if (active) return loadAll();
+      })
+      .catch((e: any) => {
+        if (active) setErrMsg(e.message || 'Failed to load Telegram dashboard');
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadAll]);
 
   const handleTestConnection = async () => {
     setMsg('');

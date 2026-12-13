@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, downloadCsv, hasPermission } from '../api/client';
 
 export const SystemHealthPage: React.FC = () => {
@@ -14,7 +14,7 @@ export const SystemHealthPage: React.FC = () => {
   const [sourceSyncing, setSourceSyncing] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
 
-  const load = async () => {
+  const load = useCallback(async () => {
     const [h, j, s, r] = await Promise.all([
       apiFetch('/system/health'),
       canViewCve ? apiFetch('/monitoring/jobs') : Promise.resolve({ scheduler: {}, jobs: [] }),
@@ -25,11 +25,21 @@ export const SystemHealthPage: React.FC = () => {
     setJobsData(j);
     setSources(s);
     setReportTypes(r);
-  };
+  }, [canViewCve, canViewReports]);
 
   useEffect(() => {
-    load().catch((e: any) => setMsg(e.message || 'Failed to load system health'));
-  }, []);
+    let active = true;
+    void Promise.resolve()
+      .then(() => {
+        if (active) return load();
+      })
+      .catch((e: any) => {
+        if (active) setMsg(e.message || 'Failed to load system health');
+      });
+    return () => {
+      active = false;
+    };
+  }, [load]);
 
   const handleManualSync = async () => {
     setSyncing(true);

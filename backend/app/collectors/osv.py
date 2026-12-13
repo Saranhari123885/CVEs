@@ -43,6 +43,87 @@ def _extract_osv_severity(vuln: dict) -> tuple[Optional[float], Optional[str], O
     return None, None, None, sev_str
 
 
+_OSV_MAX_ZIP_BYTES = 80 * 1024 * 1024
+
+
+def _parse_osv_vuln(vuln: dict, eco_label: str, fallback_id: str = "") -> NormalizedCVE:
+    vid = vuln.get("id", fallback_id)
+    is_withdrawn = bool(vuln.get("withdrawn"))
+    aliases = list(vuln.get("aliases") or [])
+    cve_id = next((a for a in aliases if str(a).startswith("CVE-")), None)
+    if not cve_id:
+        m = CVE_RE.search(vid)
+        cve_id = m.group(0) if m else vid
+
+    summary = vuln.get("summary") or vuln.get("details") or vid
+    details = vuln.get("details") or summary
+    refs = [r.get("url") for r in (vuln.get("references") or []) if r.get("url")]
+    c_score, c_ver, c_vec, sev = _extract_osv_severity(vuln)
+
+    affected_list: List[NormalizedAffectedProduct] = []
+    if not is_withdrawn:
+        for aff in vuln.get("affected", []) or []:
+            pkg = aff.get("package", {}) or {}
+            pkg_name = pkg.get("name", "UNKNOWN")
+            eco = pkg.get("ecosystem", eco_label)
+            purl = pkg.get("purl")
+            distro_rel: Optional[str] = None
+            if ":" in eco:
+                base_eco, distro_rel = eco.split(":", 1)
+            else:
+                base_eco = eco
+
+            fixed_ver = None
+            intro_ver = None
+            last_aff = None
+            for rng in aff.get("ranges", []) or []:
+                for ev in rng.get("events", []) or []:
+                    if "introduced" in ev:
+                        intro_ver = ev["introduced"]
+                    if "fixed" in ev:
+                        fixed_ver = ev["fixed"]
+                    if "last_affected" in ev:
+                        last_aff = ev["last_affected"]
+
+            affected_list.append(
+                NormalizedAffectedProduct(
+                    source_name="OSV",
+                    source_record_id=vid,
+                    vendor=base_eco.lower(),
+                    product=pkg_name,
+                    package_name=pkg_name,
+                    ecosystem=base_eco,
+                    distro_release=distro_rel,
+                    purl=purl,
+                    version_start_including=intro_ver,
+                    version_end_including=last_aff,
+                    version_end_excluding=fixed_ver,
+                    fixed_version=fixed_ver,
+                    affected_status="AFFECTED",
+                    raw_fragment=aff,
+                )
+            )
+
+    return NormalizedCVE(
+        cve_id=cve_id,
+        title=summary[:512],
+        description=details,
+        primary_source_name="OSV",
+        source_record_id=vid,
+        record_status="WITHDRAWN" if is_withdrawn else "ACTIVE",
+        advisory_ids=[vid] + [a for a in aliases if a != cve_id],
+        cvss_score=c_score,
+        cvss_version=c_ver,
+        cvss_vector=c_vec,
+        severity=sev,
+        published_at=parse_iso_datetime(vuln.get("published")),
+        last_modified_at=parse_iso_datetime(vuln.get("modified")),
+        references=refs,
+        affected_products=affected_list,
+        raw_payload=vuln,
+    )
+
+
 class OSVCollector(BaseCollector):
     source_name = "OSV"
     display_name = "OSV.dev Public Bulk Feeds (Multi-Ecosystem Privacy-First)"
@@ -59,6 +140,58 @@ class OSVCollector(BaseCollector):
         "crates.io": "https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip",
     }
 
+    def _collect_large_ecosystem_via_csv(
+        self,
+        eco_label: str,
+        *,
+        eco_etag: Optional[str],
+        offset: int,
+        batch_cap: int = 40,
+    ) -> tuple[List[NormalizedCVE], int, int, Optional[str], bool, int, Optional[str]]:
+        """Stream public modified_id.csv + individual JSONs when all.zip exceeds 80MB (e.g. npm at ~214MB)."""
+        csv_url = f"{self.base_url}/{eco_label}/modified_id.csv"
+        resp, err = self.request_with_retry(
+            "GET",
+            csv_url,
+            etag=eco_etag,
+            timeout=self.large_feed_timeout,
+            max_bytes=_OSV_MAX_ZIP_BYTES,
+        )
+        if err or resp is None:
+            return [], 0, offset, eco_etag, False, 0, err or f"Failed fetching {csv_url}"
+        if resp.status_code == 304:
+            return [], 0, 0, eco_etag, True, 0, None
+
+        new_etag = resp.headers.get("ETag") or eco_etag
+        if new_etag and new_etag != eco_etag:
+            offset = 0
+
+        ids: List[str] = []
+        for raw_line in resp.text.splitlines():
+            parts = raw_line.strip().split(",", 1)
+            if len(parts) == 2 and parts[1].strip():
+                ids.append(parts[1].strip())
+
+        total_count = len(ids)
+        slice_ids = ids[offset : offset + batch_cap]
+        parsed: List[NormalizedCVE] = []
+        skipped = 0
+        for vid in slice_ids:
+            v_url = f"{self.base_url}/{eco_label}/{vid}.json"
+            v_resp, v_err = self.request_with_retry("GET", v_url, timeout=self.timeout)
+            if v_err or v_resp is None:
+                skipped += 1
+                continue
+            v_json, jerr = self.parse_json_safe(v_resp)
+            if jerr or not isinstance(v_json, dict):
+                skipped += 1
+                continue
+            parsed.append(_parse_osv_vuln(v_json, eco_label, fallback_id=vid))
+
+        next_offset = offset + len(slice_ids)
+        eco_done = next_offset >= total_count
+        return parsed, total_count, (0 if eco_done else next_offset), new_etag, eco_done, skipped, None
+
     def collect(self, db: Session, source: VulnerabilitySource) -> CollectorResult:
         return self.collect_batches(db, source, batch_cb=None)
 
@@ -69,15 +202,16 @@ class OSVCollector(BaseCollector):
         batch_cb: Optional[Callable[[CollectorResult], None]] = None,
     ) -> CollectorResult:
         settings = get_settings()
-        # In unit tests using an external mock transport, inspect Alpine feed first cleanly
+        # In unit tests using an external mock transport, inspect Alpine feed unless configured ecosystems are tested
         if self._external_client is not None:
-            ecosystems = ["Alpine"]
+            configured = [e.strip() for e in (settings.OSV_BULK_ECOSYSTEMS or "Alpine").split(",") if e.strip()]
+            ecosystems = [e for e in configured if e in self.BULK_ECOSYSTEM_URLS] if source.backfill_cursor == "TEST_ALL" else ["Alpine"]
         else:
             configured = [e.strip() for e in (settings.OSV_BULK_ECOSYSTEMS or "Alpine").split(",") if e.strip()]
             ecosystems = [e for e in configured if e in self.BULK_ECOSYSTEM_URLS] or ["Alpine"]
 
         state: Dict[str, dict] = {"etags": {}, "offsets": {}}
-        if source.backfill_cursor:
+        if source.backfill_cursor and source.backfill_cursor != "TEST_ALL":
             try:
                 loaded = json.loads(source.backfill_cursor)
                 if isinstance(loaded, dict):
@@ -97,134 +231,101 @@ class OSVCollector(BaseCollector):
         for eco_label in ecosystems:
             feed_url = self.BULK_ECOSYSTEM_URLS[eco_label]
             eco_etag = state["etags"].get(eco_label) or (source.etag if eco_label == "Alpine" else None)
-            resp, err = self.request_with_retry(
-                "GET",
-                feed_url,
-                etag=eco_etag,
-                timeout=self.large_feed_timeout,
-                max_bytes=80 * 1024 * 1024,
-            )
-            if err or resp is None:
-                any_error = err or f"Failed fetching {feed_url}"
-                all_not_modified = False
-                all_ecos_completed = False
-                continue
-            if resp.status_code == 304:
-                continue
+            use_csv_fallback = False
 
-            all_not_modified = False
-            new_etag = resp.headers.get("ETag")
-            try:
-                zf = zipfile.ZipFile(io.BytesIO(resp.content))
-            except zipfile.BadZipFile:
-                any_error = f"Corrupted ZIP archive received from {feed_url}"
-                all_ecos_completed = False
-                continue
+            # Check Content-Length first to avoid downloading >80MB archives (like npm at ~214MB)
+            if self._external_client is None or source.backfill_cursor == "TEST_ALL":
+                head_resp, head_err = self.request_with_retry("HEAD", feed_url, timeout=self.timeout)
+                if not head_err and head_resp is not None and head_resp.status_code == 200:
+                    try:
+                        cl = int(head_resp.headers.get("Content-Length", "0") or 0)
+                        if cl > _OSV_MAX_ZIP_BYTES:
+                            use_csv_fallback = True
+                    except ValueError:
+                        pass
 
-            all_names = sorted((n for n in zf.namelist() if n.endswith(".json")), reverse=True)
-            total_reported_sum += len(all_names)
-            offset = int(state["offsets"].get(eco_label, 0)) if self._external_client is None else 0
-            if new_etag and new_etag != eco_etag:
-                # Feed updated: scan newest items from offset 0
-                offset = 0
-
-            slice_names = all_names[offset : offset + batch_cap_per_eco]
-            eco_batch: List[NormalizedCVE] = []
-            skipped = 0
-            for entry_name in slice_names:
-                try:
-                    vuln = json.loads(zf.read(entry_name).decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    skipped += 1
+            if not use_csv_fallback:
+                resp, err = self.request_with_retry(
+                    "GET",
+                    feed_url,
+                    etag=eco_etag,
+                    timeout=self.large_feed_timeout,
+                    max_bytes=_OSV_MAX_ZIP_BYTES,
+                )
+                if err and "safety limit" in err:
+                    use_csv_fallback = True
+                elif err or resp is None:
+                    any_error = err or f"Failed fetching {feed_url}"
+                    all_not_modified = False
+                    all_ecos_completed = False
+                    continue
+                elif resp.status_code == 304:
                     continue
 
-                vid = vuln.get("id", entry_name)
-                is_withdrawn = bool(vuln.get("withdrawn"))
-                aliases = list(vuln.get("aliases") or [])
-                cve_id = next((a for a in aliases if str(a).startswith("CVE-")), None)
-                if not cve_id:
-                    m = CVE_RE.search(vid)
-                    cve_id = m.group(0) if m else vid
-
-                summary = vuln.get("summary") or vuln.get("details") or vid
-                details = vuln.get("details") or summary
-                refs = [r.get("url") for r in (vuln.get("references") or []) if r.get("url")]
-                c_score, c_ver, c_vec, sev = _extract_osv_severity(vuln)
-
-                affected_list: List[NormalizedAffectedProduct] = []
-                if not is_withdrawn:
-                    for aff in vuln.get("affected", []) or []:
-                        pkg = aff.get("package", {}) or {}
-                        pkg_name = pkg.get("name", "UNKNOWN")
-                        eco = pkg.get("ecosystem", eco_label)
-                        purl = pkg.get("purl")
-                        distro_rel: Optional[str] = None
-                        if ":" in eco:
-                            base_eco, distro_rel = eco.split(":", 1)
-                        else:
-                            base_eco = eco
-
-                        fixed_ver = None
-                        intro_ver = None
-                        last_aff = None
-                        for rng in aff.get("ranges", []) or []:
-                            for ev in rng.get("events", []) or []:
-                                if "introduced" in ev:
-                                    intro_ver = ev["introduced"]
-                                if "fixed" in ev:
-                                    fixed_ver = ev["fixed"]
-                                if "last_affected" in ev:
-                                    last_aff = ev["last_affected"]
-
-                        affected_list.append(
-                            NormalizedAffectedProduct(
-                                source_name="OSV",
-                                source_record_id=vid,
-                                vendor=base_eco.lower(),
-                                product=pkg_name,
-                                package_name=pkg_name,
-                                ecosystem=base_eco,
-                                distro_release=distro_rel,
-                                purl=purl,
-                                version_start_including=intro_ver,
-                                version_end_including=last_aff,
-                                version_end_excluding=fixed_ver,
-                                fixed_version=fixed_ver,
-                                affected_status="AFFECTED",
-                                raw_fragment=aff,
-                            )
-                        )
-
-                eco_batch.append(
-                    NormalizedCVE(
-                        cve_id=cve_id,
-                        title=summary[:512],
-                        description=details,
-                        primary_source_name="OSV",
-                        source_record_id=vid,
-                        record_status="WITHDRAWN" if is_withdrawn else "ACTIVE",
-                        advisory_ids=[vid] + [a for a in aliases if a != cve_id],
-                        cvss_score=c_score,
-                        cvss_version=c_ver,
-                        cvss_vector=c_vec,
-                        severity=sev,
-                        published_at=parse_iso_datetime(vuln.get("published")),
-                        last_modified_at=parse_iso_datetime(vuln.get("modified")),
-                        references=refs,
-                        affected_products=affected_list,
-                        raw_payload=vuln,
-                    )
+            if use_csv_fallback:
+                offset = int(state["offsets"].get(eco_label, 0)) if (self._external_client is None or source.backfill_cursor == "TEST_ALL") else 0
+                eco_batch, total_cnt, next_offset, new_etag, eco_done, skipped, csv_err = self._collect_large_ecosystem_via_csv(
+                    eco_label,
+                    eco_etag=eco_etag,
+                    offset=offset,
+                    batch_cap=40,
                 )
-
-            next_offset = offset + len(slice_names)
-            eco_done = next_offset >= len(all_names)
-            if eco_done:
-                if new_etag:
-                    state["etags"][eco_label] = new_etag
-                state["offsets"][eco_label] = 0
+                if csv_err:
+                    any_error = csv_err
+                    all_not_modified = False
+                    all_ecos_completed = False
+                    continue
+                if total_cnt == 0 and not eco_batch and eco_done:
+                    # 304 Not Modified on modified_id.csv
+                    continue
+                all_not_modified = False
+                total_reported_sum += total_cnt
+                if eco_done:
+                    if new_etag:
+                        state["etags"][eco_label] = new_etag
+                    state["offsets"][eco_label] = 0
+                else:
+                    all_ecos_completed = False
+                    state["offsets"][eco_label] = next_offset
+                    if new_etag:
+                        state["etags"][eco_label] = new_etag
             else:
-                all_ecos_completed = False
-                state["offsets"][eco_label] = next_offset
+                assert resp is not None
+                all_not_modified = False
+                new_etag = resp.headers.get("ETag")
+                try:
+                    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+                except zipfile.BadZipFile:
+                    any_error = f"Corrupted ZIP archive received from {feed_url}"
+                    all_ecos_completed = False
+                    continue
+
+                all_names = sorted((n for n in zf.namelist() if n.endswith(".json")), reverse=True)
+                total_reported_sum += len(all_names)
+                offset = int(state["offsets"].get(eco_label, 0)) if self._external_client is None else 0
+                if new_etag and new_etag != eco_etag:
+                    offset = 0
+
+                slice_names = all_names[offset : offset + batch_cap_per_eco]
+                eco_batch = []
+                skipped = 0
+                for entry_name in slice_names:
+                    try:
+                        vuln = json.loads(zf.read(entry_name).decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        skipped += 1
+                        continue
+                    eco_batch.append(_parse_osv_vuln(vuln, eco_label, fallback_id=entry_name))
+
+                next_offset = offset + len(slice_names)
+                eco_done = next_offset >= len(all_names)
+                if eco_done:
+                    if new_etag:
+                        state["etags"][eco_label] = new_etag
+                    state["offsets"][eco_label] = 0
+                else:
+                    all_ecos_completed = False
+                    state["offsets"][eco_label] = next_offset
 
             total_processed_sum += len(eco_batch)
             if batch_cb is not None and eco_batch:

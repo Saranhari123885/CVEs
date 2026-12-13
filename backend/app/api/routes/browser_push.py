@@ -167,8 +167,8 @@ def _parse_expiration_time(raw_val: Optional[Union[int, float, str]]) -> Optiona
             return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
         dt = datetime.fromisoformat(str(raw_val).strip().replace("Z", "+00:00"))
         return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid push subscription expiration_time format.")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid push subscription expiration_time format.") from exc
 
 
 @router.get("/push/vapid-public-key")
@@ -301,13 +301,13 @@ def subscribe_browser_push(
     except HTTPException:
         db.rollback()
         raise
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.rollback()
         logger.exception("Database error persisting BrowserPushSubscription [%s]", corr_id)
         raise HTTPException(
             status_code=500,
             detail=f"DATABASE_REGISTRATION_FAILED: Unable to save subscription (ref={corr_id}).",
-        )
+        ) from exc
 
     out = _serialize_sub(sub, username=current_user.username)
     out["persisted"] = True

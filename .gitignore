@@ -21,6 +21,7 @@ backups/
 logs/
 *.log
 .ruff_cache/
+data/raw_inventory.txt
 
 # Frontend
 frontend/node_modules/

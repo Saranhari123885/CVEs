@@ -166,7 +166,7 @@ class Settings(BaseSettings):
         try:
             ZoneInfo(cleaned)
         except Exception as exc:
-            raise ValueError(f"Invalid NOTIFICATION_TIMEZONE '{cleaned}': {exc}")
+            raise ValueError(f"Invalid NOTIFICATION_TIMEZONE '{cleaned}': {exc}") from exc
         return cleaned
 
     @model_validator(mode="after")

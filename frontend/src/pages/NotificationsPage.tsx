@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, getSavedUser, hasPermission } from '../api/client';
 import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 import { TelegramPage } from './TelegramPage';
@@ -213,7 +213,7 @@ export const NotificationsPage: React.FC = () => {
   const [waDeliveries, setWaDeliveries] = useState<any[]>([]);
   const [waRecipients, setWaRecipients] = useState<any[]>([]);
 
-  const loadTabData = async () => {
+  const loadTabData = useCallback(async () => {
     setErrMsg('');
     if (tab === 'push') {
       const [vk, subsRes, histRes] = await Promise.all([
@@ -267,13 +267,22 @@ export const NotificationsPage: React.FC = () => {
       setWaDeliveries(deliv.items || []);
       setWaRecipients(Array.isArray(recs) ? recs : []);
     }
-  };
+  }, [isAdmin, tab]);
 
   useEffect(() => {
-    if (tab !== 'telegram') {
-      loadTabData().catch((e: any) => setErrMsg(e.message || 'Failed to load notification data'));
-    }
-  }, [tab]);
+    if (tab === 'telegram') return;
+    let active = true;
+    void Promise.resolve()
+      .then(() => {
+        if (active) return loadTabData();
+      })
+      .catch((e: any) => {
+        if (active) setErrMsg(e.message || 'Failed to load notification data');
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, loadTabData]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;

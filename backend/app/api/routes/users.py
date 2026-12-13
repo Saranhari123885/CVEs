@@ -345,9 +345,9 @@ def create_employee(
     db.add(u)
     try:
         db.flush()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Employee ID or Email address already exists.")
+        raise HTTPException(status_code=409, detail="Employee ID or Email address already exists.") from exc
 
     if payload.password_mode == "SETUP_LINK":
         setup_token = generate_opaque_token("SET")
@@ -782,9 +782,9 @@ def create_custom_role(
     db.add(role_obj)
     try:
         db.flush()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Role already exists.")
+        raise HTTPException(status_code=409, detail="Role already exists.") from exc
 
     perm_map = {p.code: p.id for p in db.scalars(select(Permission)).all()}
     for pcode in sorted(requested):

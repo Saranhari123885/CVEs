@@ -166,9 +166,16 @@ export function App() {
   };
 
   useEffect(() => {
-    if (user && !user.requires_password_change && hasPermission('dashboard.view')) {
-      loadOverview().catch(() => {});
-    }
+    if (!user || user.requires_password_change || !hasPermission('dashboard.view')) return;
+    let active = true;
+    apiFetch<OverviewData>('/dashboard/overview')
+      .then((data) => {
+        if (active) setOverview(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [user, section, refreshTick]);
 
   // Real-time Server-Sent Events (SSE) using HttpOnly cookie credentials (never URL tokens)
@@ -177,7 +184,6 @@ export function App() {
 
   useEffect(() => {
     if (!user || user.requires_password_change) {
-      setSseConnected(false);
       return;
     }
     let closed = false;
@@ -681,8 +687,8 @@ export function App() {
             </div>
           </div>
           <div className="controls">
-            <span className={`badge ${sseConnected ? 'badge-ok' : 'badge-unknown'}`}>
-              {sseConnected ? 'Real-Time SSE Live' : 'Stream Reconnecting'}
+            <span className={`badge ${user && !user.requires_password_change && sseConnected ? 'badge-ok' : 'badge-unknown'}`}>
+              {user && !user.requires_password_change && sseConnected ? 'Real-Time SSE Live' : 'Stream Reconnecting'}
             </span>
             {overview && (
               <span className="badge badge-critical">
@@ -778,13 +784,13 @@ export function App() {
                 <OverviewPage data={overview} onSyncNow={handleSyncNow} syncing={syncing} onNavigate={setSection} />
               )}
               {section === 'inventory' && <InventoryPage />}
-              {(section === 'cves' || section === 'findings') && <FindingsPage mode={section} />}
+              {(section === 'cves' || section === 'findings') && <FindingsPage key={section} mode={section} />}
               {section === 'alerts' && <AlertsWorkflowPage initialAlertUid={deepLinkAlertUid} />}
               {section === 'notifications' && <NotificationsPage />}
               {section === 'users' && <UsersPage />}
               {section === 'roles' && <RolesPage />}
               {section === 'health' && <SystemHealthPage />}
-              {(section === 'audit' || section === 'settings') && <OperationsPage mode={section} />}
+              {(section === 'audit' || section === 'settings') && <OperationsPage key={section} mode={section} />}
             </>
           )}
         </main>

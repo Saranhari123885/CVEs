@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Lock, Plus, Save, ShieldCheck } from 'lucide-react';
 import { apiFetch, getSavedUser, hasPermission } from '../api/client';
 
@@ -19,7 +19,7 @@ export const RolesPage: React.FC = () => {
   const [errMsg, setErrMsg] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setErrMsg('');
     try {
       const res = await apiFetch('/roles');
@@ -28,11 +28,17 @@ export const RolesPage: React.FC = () => {
     } catch (err: any) {
       setErrMsg(err.message || 'Failed to load RBAC matrix.');
     }
-  };
+  }, []);
 
   useEffect(() => {
-    load();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return load();
+    });
+    return () => {
+      active = false;
+    };
+  }, [load]);
 
   const startEdit = (role: any) => {
     setEditingRole(role.name);

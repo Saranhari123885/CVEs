@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, downloadCsv } from '../api/client';
 
 interface Props {
@@ -19,9 +19,11 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
 
   // CVE filters & detail
   const [packageFilter, setPackageFilter] = useState('');
+  const [appliedPackageFilter, setAppliedPackageFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [minCvss, setMinCvss] = useState('');
@@ -45,13 +47,13 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
     }
   };
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setErrMsg('');
     try {
       if (mode === 'cves') {
         const p = new URLSearchParams({ page: String(page), page_size: '40' });
-        if (search) p.set('search', search);
-        if (packageFilter) p.set('package', packageFilter);
+        if (appliedSearch) p.set('search', appliedSearch);
+        if (appliedPackageFilter) p.set('package', appliedPackageFilter);
         if (severityFilter) p.set('severity', severityFilter);
         if (sourceFilter) p.set('source', sourceFilter);
         if (minCvss) p.set('min_cvss', minCvss);
@@ -69,7 +71,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
           p.set('classification', findingTab);
         }
         if (priorityFilter) p.set('priority', priorityFilter);
-        if (search) p.set('search', search);
+        if (appliedSearch) p.set('search', appliedSearch);
         const res = await apiFetch(`/matches?${p.toString()}`);
         setItems(res.items);
         setTotal(res.total);
@@ -77,17 +79,36 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
     } catch (e: any) {
       setErrMsg(e.message || 'Failed to load data.');
     }
-  };
+  }, [
+    appliedPackageFilter,
+    appliedSearch,
+    findingTab,
+    kevOnlyCve,
+    minCvss,
+    mode,
+    modifiedFrom,
+    page,
+    priorityFilter,
+    publishedFrom,
+    severityFilter,
+    sourceFilter,
+  ]);
 
-  useEffect(() => {
+  const resetPagingOnFilterChange = () => {
     setSelectedEvidence(null);
     setCveDetail(null);
     setPage(1);
-  }, [mode, findingTab, severityFilter, sourceFilter, minCvss, publishedFrom, modifiedFrom, kevOnlyCve, priorityFilter]);
+  };
 
   useEffect(() => {
-    load().catch(() => {});
-  }, [mode, page, findingTab, severityFilter, sourceFilter, minCvss, publishedFrom, modifiedFrom, kevOnlyCve, priorityFilter]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return load();
+    });
+    return () => {
+      active = false;
+    };
+  }, [load]);
 
   const openCveDetail = async (cveId: string) => {
     try {
@@ -112,8 +133,12 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
-                  if (page === 1) load();
-                  else setPage(1);
+                  if (page === 1 && appliedSearch === search && appliedPackageFilter === packageFilter) load();
+                  else {
+                    setAppliedSearch(search);
+                    setAppliedPackageFilter(packageFilter);
+                    resetPagingOnFilterChange();
+                  }
                 }
               }}
             />
@@ -125,20 +150,24 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                   onChange={(e) => setPackageFilter(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
-                      if (page === 1) load();
-                      else setPage(1);
+                      if (page === 1 && appliedSearch === search && appliedPackageFilter === packageFilter) load();
+                      else {
+                        setAppliedSearch(search);
+                        setAppliedPackageFilter(packageFilter);
+                        resetPagingOnFilterChange();
+                      }
                     }
                   }}
                   style={{ width: 145 }}
                 />
-                <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)}>
+                <select value={severityFilter} onChange={(e) => { resetPagingOnFilterChange(); setSeverityFilter(e.target.value); }}>
                   <option value="">All Severities</option>
                   <option value="CRITICAL">CRITICAL</option>
                   <option value="HIGH">HIGH</option>
                   <option value="MEDIUM">MEDIUM</option>
                   <option value="LOW">LOW</option>
                 </select>
-                <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+                <select value={sourceFilter} onChange={(e) => { resetPagingOnFilterChange(); setSourceFilter(e.target.value); }}>
                   <option value="">All Sources</option>
                   <option value="NVD">NVD</option>
                   <option value="CISA_KEV">CISA_KEV</option>
@@ -149,7 +178,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                   <option value="OSV">OSV</option>
                   <option value="MSRC">MSRC</option>
                 </select>
-                <select value={minCvss} onChange={(e) => setMinCvss(e.target.value)} title="Minimum CVSS">
+                <select value={minCvss} onChange={(e) => { resetPagingOnFilterChange(); setMinCvss(e.target.value); }} title="Minimum CVSS">
                   <option value="">Any CVSS</option>
                   <option value="9">CVSS ≥ 9.0</option>
                   <option value="7">CVSS ≥ 7.0</option>
@@ -158,23 +187,23 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                 <input
                   type="date"
                   value={publishedFrom}
-                  onChange={(e) => setPublishedFrom(e.target.value)}
+                  onChange={(e) => { resetPagingOnFilterChange(); setPublishedFrom(e.target.value); }}
                   title="Published From"
                 />
                 <input
                   type="date"
                   value={modifiedFrom}
-                  onChange={(e) => setModifiedFrom(e.target.value)}
+                  onChange={(e) => { resetPagingOnFilterChange(); setModifiedFrom(e.target.value); }}
                   title="Last Modified From"
                 />
                 <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
-                  <input type="checkbox" checked={kevOnlyCve} onChange={(e) => setKevOnlyCve(e.target.checked)} />
+                  <input type="checkbox" checked={kevOnlyCve} onChange={(e) => { resetPagingOnFilterChange(); setKevOnlyCve(e.target.checked); }} />
                   KEV Only
                 </label>
               </>
             ) : (
               <>
-                <select value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
+                <select value={priorityFilter} onChange={(e) => { resetPagingOnFilterChange(); setPriorityFilter(e.target.value); }}>
                   <option value="">All Priorities</option>
                   <option value="P1">P1 (Critical)</option>
                   <option value="P2">P2 (High)</option>
@@ -195,7 +224,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                 </button>
               </>
             )}
-            <button type="button" className="btn-secondary" onClick={() => { if (page === 1) load(); else setPage(1); }}>Search</button>
+            <button type="button" className="btn-secondary" onClick={() => { if (page === 1 && appliedSearch === search && appliedPackageFilter === packageFilter) load(); else { setAppliedSearch(search); setAppliedPackageFilter(packageFilter); resetPagingOnFilterChange(); } }}>Search</button>
           </div>
         </div>
 
@@ -218,7 +247,7 @@ export const FindingsPage: React.FC<Props> = ({ mode }) => {
                 type="button"
                 key={k}
                 className={`tab-btn ${findingTab === k ? 'active' : ''}`}
-                onClick={() => setFindingTab(k)}
+                onClick={() => { resetPagingOnFilterChange(); setFindingTab(k); }}
               >
                 {label}
               </button>

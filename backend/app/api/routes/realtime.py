@@ -59,8 +59,8 @@ def _authenticate_sse_user(
         jti = payload.get("jti")
         if not username:
             raise ValueError("Missing subject")
-    except (jwt.PyJWTError, ValueError):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.")
+    except (jwt.PyJWTError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.") from exc
 
     user = db.scalar(select(User).where(User.username == username, User.is_active == True))  # noqa: E712
     if not user or user.account_status != "ACTIVE" or user.must_change_password:

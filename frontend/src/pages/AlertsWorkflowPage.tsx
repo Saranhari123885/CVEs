@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch, hasPermission } from '../api/client';
 import { ConfirmDialog, ConfirmDialogState } from '../components/ConfirmDialog';
 
@@ -15,6 +15,7 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
   const [alerts, setAlerts] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedUid, setSelectedUid] = useState<string>('');
@@ -27,10 +28,10 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
   const [runtime, setRuntime] = useState<any>(null);
   const [sendingUid, setSendingUid] = useState<string>('');
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       const p = new URLSearchParams({ page_size: '60' });
-      if (search) p.set('search', search);
+      if (appliedSearch) p.set('search', appliedSearch);
       if (priorityFilter) p.set('priority', priorityFilter);
       if (statusFilter) p.set('status', statusFilter);
 
@@ -44,9 +45,9 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
     } catch (e: any) {
       setMsg(e.message || 'Failed to load alerts.');
     }
-  };
+  }, [appliedSearch, canViewNotifs, priorityFilter, statusFilter]);
 
-  const openDetail = async (uid: string) => {
+  const openDetail = useCallback(async (uid: string) => {
     setSelectedUid(uid);
     try {
       const d = await apiFetch(`/alerts/${uid}`);
@@ -54,17 +55,28 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
     } catch (e: any) {
       setMsg(e.message || 'Failed to load alert details.');
     }
-  };
+  }, []);
 
   useEffect(() => {
-    load().catch(() => {});
-  }, [priorityFilter, statusFilter]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return load();
+    });
+    return () => {
+      active = false;
+    };
+  }, [load]);
 
   useEffect(() => {
-    if (initialAlertUid) {
-      openDetail(initialAlertUid).catch(() => {});
-    }
-  }, [initialAlertUid]);
+    if (!initialAlertUid) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return openDetail(initialAlertUid);
+    });
+    return () => {
+      active = false;
+    };
+  }, [initialAlertUid, openDetail]);
 
   const sendAlertViaTelegram = (a: any) => {
     setConfirmDlg({
@@ -182,7 +194,12 @@ export const AlertsWorkflowPage: React.FC<Props> = ({ initialAlertUid }) => {
               placeholder="Search Alert ID, CVE, package..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && load()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (appliedSearch === search) load();
+                  else setAppliedSearch(search);
+                }
+              }}
             />
             <select value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
               <option value="">All Priorities</option>

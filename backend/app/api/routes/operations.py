@@ -661,9 +661,9 @@ def add_recipient(
     db.add(rec)
     try:
         db.flush()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Recipient phone number already registered.")
+        raise HTTPException(status_code=409, detail="Recipient phone number already registered.") from exc
     record_audit_log(
         db,
         actor_username=current_user.username,
@@ -923,8 +923,8 @@ async def receive_whatsapp_webhook(
     import json
     try:
         payload = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise HTTPException(status_code=400, detail="Malformed webhook JSON payload.")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Malformed webhook JSON payload.") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Webhook payload must be a JSON object.")
     updated = 0

@@ -183,7 +183,7 @@ async def upload_inventory(
             import_mode=import_mode,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     record_audit_log(
         db,
